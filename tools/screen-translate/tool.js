@@ -1,0 +1,423 @@
+// 屏幕翻译：把主屏上的英文盖成中文。
+//
+// 流水线：ocr-worker.ps1 每 250ms 截一帧、按 64px 格子比对哪里变了
+//   → 变化停下来 300ms（或持续变化满 1.5s）后，只把变了的那几条横条送 OCR
+//   → 行合并成段落（layout.js）→ 必应翻译（translator.js，带落盘缓存）
+//   → 透明、点击穿透、排除出截图的全屏浮层（overlay.html）把译文盖在原文位置。
+// 浮层排除出截图（WDA_EXCLUDEFROMCAPTURE），所以 OCR 永远看到底下的原文，不会翻自己的译文。
+
+const path = require('path');
+const { spawn } = require('child_process');
+const readline = require('readline');
+const { BrowserWindow, screen } = require('electron');
+const { groupLines } = require('./layout');
+const { Translator } = require('./translator');
+const { showNotice } = require('../_lib/notice');
+const { openPanel } = require('./panel');
+
+const WORKER = path.join(__dirname, 'ocr-worker.ps1');
+const SETTLE_MS = 300;        // 画面停止变化多久后才去识别（滚动途中不白识别）
+const MAX_WAIT_MS = 1500;     // 一直在变（视频、动画）也最多等这么久
+const VK_CONTROL = 0x11;
+
+let ctx = null;
+let on = false;
+let worker = null, workerInfo = null, crashes = [];
+let overlay = null, overlayReady = false;
+let translator = null;
+let lines = [];               // 屏幕上当前所有 OCR 行（物理像素）
+let blocks = [];              // 合并后的段落
+let stale = new Set();        // 所在区域刚变过、等重新识别的段落 key
+let dirtyRows = new Set(), lastFrameAt = 0, firstDirtyAt = 0;
+let ocrQueue = [], ocrBusy = false, reqSeq = 1, reqRanges = new Map();
+let tickTimer = null, holdTimer = null, renderTimer = null;
+let held = false, statusMsg = null, lastStatus = '';
+let paused = false, panel = null;   // paused = 小部件上「对当前屏幕关闭翻译」：识别和浮层都停了，工具还开着
+let user32 = null;
+
+function u32() {
+  if (user32) return user32;
+  try {
+    const koffi = require('koffi');
+    const lib = koffi.load('user32.dll');
+    user32 = {
+      SetWindowDisplayAffinity: lib.func('bool __stdcall SetWindowDisplayAffinity(intptr_t hWnd, uint32_t dwAffinity)'),
+      GetAsyncKeyState: lib.func('int16_t __stdcall GetAsyncKeyState(int vKey)'),
+    };
+  } catch (e) { log('koffi unavailable: ' + e.message); user32 = {}; }
+  return user32;
+}
+
+function log(m) { if (ctx) ctx.log('[screen-translate] ' + m); }
+
+const key = b => `${b.text}|${b.x}|${b.y}`;
+
+// ---------- 浮层 ----------
+
+function excludeFromCapture(win) {
+  const u = u32();
+  if (!u.SetWindowDisplayAffinity) return false;
+  const hwnd = Number(win.getNativeWindowHandle().readBigUInt64LE(0));
+  return u.SetWindowDisplayAffinity(hwnd, 0x11 /* WDA_EXCLUDEFROMCAPTURE */);
+}
+
+function createOverlay() {
+  const d = screen.getPrimaryDisplay();
+  overlay = new BrowserWindow({
+    x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height,
+    frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
+    resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
+    skipTaskbar: true, focusable: false, alwaysOnTop: true, show: false,
+    webPreferences: { preload: path.join(__dirname, 'overlay-preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+  });
+  overlay.setAlwaysOnTop(true, 'screen-saver');
+  overlay.setIgnoreMouseEvents(true);
+  overlay.setBounds(d.bounds);   // 构造参数在高 DPI 下偶尔差 1px，再设一次
+  overlayReady = false;
+  overlay.webContents.once('did-finish-load', () => { overlayReady = true; render(); });
+  overlay.loadFile(path.join(__dirname, 'overlay.html'));
+  // 隐藏再显示后 Windows 会把显示亲和性重置掉，所以每次 show 都要重设
+  overlay.on('show', () => { if (!excludeFromCapture(overlay)) log('SetWindowDisplayAffinity failed'); });
+  if (!excludeFromCapture(overlay)) log('SetWindowDisplayAffinity failed (pre-show)');
+  overlay.showInactive();
+  overlay.on('closed', () => { overlay = null; overlayReady = false; });
+}
+
+function render() {
+  if (renderTimer) return;
+  renderTimer = setTimeout(() => {
+    renderTimer = null;
+    if (!overlay || !overlayReady) return;
+    const sf = workerInfo ? workerInfo.sf : 1;
+    const out = [];
+    for (const b of blocks) {
+      const zh = translator.peek(b.text);
+      if (!zh || stale.has(key(b))) continue;
+      if (zh === b.text) continue;                 // 没翻出东西（专有名词原样返回）就别盖
+      out.push({ k: key(b), zh, x: b.x / sf, y: b.y / sf, w: b.w / sf, h: b.h / sf, lh: b.lh / sf, pitch: b.pitch / sf, mid0: b.mid0 / sf, n: b.n, bg: b.bg, fg: b.fg });
+    }
+    overlay.webContents.send('st-blocks', out);
+    updateStatus();
+  }, 30);
+}
+
+// ---------- 工作进程 ----------
+
+function startWorker() {
+  worker = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', WORKER], { windowsHide: true });
+  const me = worker;
+  worker.on('error', e => log('worker spawn error: ' + e.message));   // 没有 error 监听时 spawn 失败会冻住整个主进程
+  worker.stderr.on('data', d => log('worker stderr: ' + String(d).slice(0, 500)));
+  readline.createInterface({ input: worker.stdout }).on('line', l => { if (worker === me) onWorkerLine(l); });
+  worker.on('exit', code => {
+    if (worker !== me) return;
+    worker = null;
+    if (!on) return;
+    log('worker exited ' + code);
+    const now = Date.now();
+    crashes = crashes.filter(t => now - t < 60000); crashes.push(now);
+    if (crashes.length > 3) { fail('识别进程反复崩溃，已关闭（详见 toolbox.log）'); return; }
+    setTimeout(() => { if (on && !worker) { resetState(); render(); startWorker(); } }, 1500);
+  });
+}
+
+function send(cmd) { if (worker && worker.stdin.writable) worker.stdin.write(cmd + '\n'); }
+
+function onWorkerLine(l) {
+  let m;
+  if (l.startsWith('{"t":"frame"')) {                  // 高频消息，手写解析省掉 JSON 开销没必要，直接 parse
+    try { m = JSON.parse(l); } catch { return; }
+    return onFrame(m.changed);
+  }
+  try { m = JSON.parse(l); } catch { log('worker junk: ' + l.slice(0, 200)); return; }
+  if (m.t === 'ready') {
+    const d = screen.getPrimaryDisplay();
+    workerInfo = { ...m, sf: m.W / d.bounds.width };
+    log(`worker ready ${m.W}x${m.H} lang=${m.lang} sf=${workerInfo.sf}`);
+    if (m.lang !== 'en-US') statusMsg = '未装英文识别包，识别准确率较低';
+  } else if (m.t === 'ocr') onOcr(m);
+  else if (m.t === 'err') log('worker err: ' + m.msg);
+}
+
+function onFrame(changed) {
+  if (!workerInfo) return;
+  const { tile, cols } = workerInfo;
+  const set = new Set(changed);
+  const now = Date.now();
+  for (const t of changed) dirtyRows.add(Math.floor(t / cols));
+  if (!firstDirtyAt) firstDirtyAt = now;
+  lastFrameAt = now;
+  // 段落覆盖的格子有一半以上变了（滚动、切窗口）→ 先藏起来，免得译文错位挂在旧位置；
+  // 只变一两个格子（光标闪烁、悬停高亮）就不藏，免得整段一闪一闪
+  let hid = false;
+  for (const b of blocks) {
+    const k = key(b);
+    if (stale.has(k)) continue;
+    const c0 = Math.floor(b.x / tile), c1 = Math.floor((b.x + b.w) / tile);
+    const r0 = Math.floor(b.y / tile), r1 = Math.floor((b.y + b.h) / tile);
+    let total = 0, hit = 0;
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) { total++; if (set.has(r * cols + c)) hit++; }
+    if (hit * 2 >= total) { stale.add(k); hid = true; }
+  }
+  if (hid) render();
+}
+
+function tick() {
+  if (!workerInfo || !dirtyRows.size || ocrBusy || ocrQueue.length) return;
+  const now = Date.now();
+  if (now - lastFrameAt < SETTLE_MS && now - firstDirtyAt < MAX_WAIT_MS) return;
+  const { tile, H } = workerInfo;
+  const rows = [...dirtyRows].sort((a, b) => a - b);
+  dirtyRows.clear(); firstDirtyAt = 0;
+  // 连续的脏行并成一段，上下各多带一格，再扩到能完整罩住跨边界的旧行
+  const ranges = [];
+  for (const r of rows) {
+    const last = ranges[ranges.length - 1];
+    if (last && r <= last.r1 + 2) last.r1 = r; else ranges.push({ r0: r, r1: r });
+  }
+  const px = ranges.map(({ r0, r1 }) => {
+    let y0 = Math.max(0, (r0 - 1) * tile), y1 = Math.min(H, (r1 + 2) * tile);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const l of lines) {
+        if (l.y < y1 && l.y + l.h > y0) {
+          if (l.y - 4 < y0) { y0 = Math.max(0, l.y - 4); grew = true; }
+          if (l.y + l.h + 4 > y1) { y1 = Math.min(H, l.y + l.h + 4); grew = true; }
+        }
+      }
+    }
+    return { y0, y1 };
+  });
+  // 扩完后可能互相重叠，再合并一次
+  px.sort((a, b) => a.y0 - b.y0);
+  const merged = [];
+  for (const r of px) {
+    const last = merged[merged.length - 1];
+    if (last && r.y0 <= last.y1) last.y1 = Math.max(last.y1, r.y1); else merged.push({ ...r });
+  }
+  ocrQueue.push(...merged);
+  pumpOcr();
+}
+
+const inRange = (l, y0, y1) => { const cy = l.y + l.h / 2; return cy >= y0 && cy < y1; };
+const asArr = v => v == null ? [] : Array.isArray(v) ? v : [v];   // PowerShell 单元素数组可能被序列化成标量/对象
+
+function pumpOcr() {
+  if (ocrBusy || !ocrQueue.length) return;
+  const r = ocrQueue.shift();
+  const id = reqSeq++;
+  // 横条里已有的行把框一起带过去，worker 用识别的同一帧算它们的像素指纹，回来比对哪些行一点没变
+  const olds = lines.filter(l => inRange(l, r.y0, r.y1));
+  reqRanges.set(id, { ...r, olds });
+  ocrBusy = true;
+  const boxes = olds.length ? olds.map(l => `${l.x},${l.y},${l.w},${l.h}`).join(';') : '-';
+  send(`ocr ${id} ${r.y0} ${r.y1} ${boxes}`);
+}
+
+const overlapY = (a, b) => Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+const overlapX = (a, b) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+const near = (a, b) => Math.abs(a.x - b.x) <= 4 && Math.abs(a.y - b.y) <= 4 && Math.abs(a.w - b.w) <= 6 && Math.abs(a.h - b.h) <= 4;
+
+// 只换掉真变了的行。一行字的像素一点没变（指纹相同）就原样保留上次的识别结果——
+// 同一块字每次 OCR 结果都会有点出入（框差 1~2px、逗号认成句号），以前整条横条全量替换，
+// 旁边一个时钟/光标/悬停高亮就把一整排译文换一遍（重排、重翻、淡入），看着一直在抖。
+function mergeLines(olds, oldHs, fresh) {
+  const kept = [], gone = [];
+  olds.forEach((l, i) => (l.hs && oldHs[i] === l.hs ? kept : gone).push(l));
+  const out = kept.slice();
+  for (const n of fresh) {
+    const hits = kept.filter(k => overlapY(k, n) > Math.min(k.h, n.h) * 0.5 && overlapX(k, n) > 0);
+    if (hits.length) {
+      // 新行只是把没变的旧行又认了一遍 → 丢掉新的；新行明显更宽（同一行后面接上了新字）→ 换成新的
+      const em = Math.max(...hits.map(k => k.h));
+      const lo = Math.min(...hits.map(k => k.x)), hi = Math.max(...hits.map(k => k.x + k.w));
+      if (n.x >= lo - em && n.x + n.w <= hi + em) continue;
+      for (const k of hits) out.splice(out.indexOf(k), 1);
+    }
+    // 像素变了但字没变（悬停高亮换了底色）：沿用旧框，译文位置不跳，只更新颜色
+    const same = gone.find(o => o.s === n.s && near(o, n));
+    out.push(same ? { ...n, x: same.x, y: same.y, w: same.w, h: same.h, ws: same.ws, hs: oldHs[olds.indexOf(same)] } : n);
+  }
+  return out;
+}
+
+function onOcr(m) {
+  ocrBusy = false;
+  const req = reqRanges.get(m.req);
+  reqRanges.delete(m.req);
+  const { y0, y1 } = m;
+  const olds = req ? req.olds : [];
+  const fresh = asArr(m.lines).filter(l => inRange(l, y0, y1));
+  const merged = mergeLines(olds, asArr(m.olds), fresh);
+  const oldSet = new Set(olds);
+  lines = lines.filter(l => !oldSet.has(l)).concat(merged);
+  blocks = groupLines(lines);
+  // 重新识别过的区域，旧的「待确认」标记作废
+  const alive = new Set(blocks.map(key));
+  for (const k of [...stale]) {
+    const y = +k.split('|').pop();
+    if (!alive.has(k) || (y >= y0 && y < y1)) stale.delete(k);
+  }
+  const texts = new Set(blocks.map(b => b.text));
+  translator.dropQueued(texts);
+  for (const b of blocks) {
+    if (translator.peek(b.text) === undefined) translator.translate(b.text).then(render, () => {});
+  }
+  render();
+  pumpOcr();
+}
+
+// ---------- 按住 Ctrl 看原文 ----------
+
+function pollHold() {
+  const u = u32();
+  if (!u.GetAsyncKeyState || !overlay || !overlayReady) return;
+  const down = (u.GetAsyncKeyState(VK_CONTROL) & 0x8000) !== 0;
+  if (down !== held) { held = down; overlay.webContents.send('st-hold', held); }
+}
+
+// ---------- 状态 ----------
+
+function updateStatus() {
+  if (!ctx) return;
+  let s;
+  if (!on) s = '';
+  else if (paused) s = '已暂停 · 点右边开关恢复翻译';
+  else {
+    const shown = blocks.filter(b => translator.peek(b.text) !== undefined).length;
+    const waiting = blocks.length - shown;
+    s = `${blocks.length} 段英文` + (waiting ? ` · 翻译中 ${waiting}` : '') + ' · 按住 Ctrl 看原文';
+    if (statusMsg) s = statusMsg + ' · ' + s;
+  }
+  if (s !== lastStatus) { lastStatus = s; ctx.setStatus(s); if (panel) panel.setState({ paused, text: s.replace(' · 按住 Ctrl 看原文', '') }); }
+}
+
+function fail(msg) {
+  log('fail: ' + msg);
+  stop();
+  lastStatus = msg; ctx.setStatus(msg);
+  ctx.notifyState(false);
+}
+
+function resetState() {
+  lines = []; blocks = []; stale.clear(); dirtyRows.clear();
+  lastFrameAt = 0; firstDirtyAt = 0; ocrQueue = []; ocrBusy = false; reqRanges.clear();
+  workerInfo = null;
+}
+
+function onDisplayChange() {
+  if (!on) return;
+  // 分辨率/缩放变了：浮层尺寸、工作进程的截屏尺寸都得重来
+  log('display changed, restarting');
+  teardown(); if (!paused) boot();
+}
+
+// ---------- 对外接口 ----------
+
+// 起 / 停识别和浮层（小部件的开关用；start / stop 是在它们外面再管显示器监听和小部件）
+function boot() {
+  resetState();
+  crashes = [];
+  createOverlay();
+  startWorker();
+  tickTimer = setInterval(tick, 80);
+  holdTimer = setInterval(pollHold, 40);
+}
+
+function start() {
+  if (on) return;
+  on = true;
+  paused = false;
+  statusMsg = null;
+  if (!translator) {
+    translator = new Translator({
+      cacheFile: path.join(ctx.userData, 'translate-cache.json'),
+      log,
+      onStatus: s => { statusMsg = s; updateStatus(); },
+    });
+  }
+  boot();
+  screen.on('display-metrics-changed', onDisplayChange);
+  screen.on('display-added', onDisplayChange);
+  screen.on('display-removed', onDisplayChange);
+  ctx.setStatus(lastStatus = '正在识别屏幕…');
+  try {
+    panel = openPanel({ userData: ctx.userData, log, exclude: excludeFromCapture, onToggle: togglePause, onQuit: quitFromPanel });
+    panel.setState({ paused: false, text: lastStatus });
+    panel.show();
+  } catch (e) { log('小部件起不来：' + e.message); panel = null; }
+  log('started');
+}
+
+// 小部件上的开关：对当前屏幕关闭 / 开启翻译
+function togglePause() {
+  if (!on) return;
+  paused = !paused;
+  if (paused) teardown(); else boot();
+  lastStatus = null;   // 强制刷新状态文字和小部件
+  if (paused) { ctx.setStatus(lastStatus = '已暂停 · 点右边开关恢复翻译'); if (panel) panel.setState({ paused, text: lastStatus }); }
+  else { ctx.setStatus(lastStatus = '正在识别屏幕…'); if (panel) panel.setState({ paused, text: lastStatus }); }
+  log(paused ? 'paused' : 'resumed');
+}
+
+// 小部件上的 ✕：退出屏幕翻译（和关掉卡片一样：停掉、弹关闭提示、让卡片 / 托盘跟着关）
+function quitFromPanel() {
+  const was = on;
+  stop();
+  if (was) notice('屏幕翻译已关闭', 'off');
+  if (ctx) ctx.notifyState(false);
+}
+
+function stop() {
+  if (!on) return;
+  on = false;
+  paused = false;
+  screen.removeListener('display-metrics-changed', onDisplayChange);
+  screen.removeListener('display-added', onDisplayChange);
+  screen.removeListener('display-removed', onDisplayChange);
+  if (panel) { panel.destroy(); panel = null; }
+  teardown();
+  lastStatus = ''; if (ctx) ctx.setStatus('');
+  log('stopped');
+}
+
+function teardown() {
+  clearInterval(tickTimer); clearInterval(holdTimer); tickTimer = holdTimer = null;
+  if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
+  const w = worker; worker = null;
+  if (w) {
+    try { w.stdin.write('quit\n'); } catch {}
+    setTimeout(() => { try { if (w.exitCode === null) w.kill(); } catch {} }, 1000);
+  }
+  if (overlay) { overlay.destroy(); overlay = null; }
+  resetState();
+  held = false;
+  if (translator) translator.flushCacheNow();
+}
+
+// 用户按快捷键 / 托盘 / 卡片开关时弹胶囊提示（显示器变化时内部的 stop+start 不弹）。
+// 提示窗排除出截图，免得 OCR 把它当成屏幕内容去识别。
+function notice(text, icon) {
+  showNotice({ text, icon, onShow: w => excludeFromCapture(w) });
+}
+
+module.exports = {
+  id: 'screen-translate',
+  name: '屏幕翻译',
+  desc: '把屏幕上的英文实时盖成中文',
+  icon: '🌐',
+  init(c) { ctx = c; },
+  start() {
+    const was = on;
+    start();
+    if (!was && on) notice('屏幕翻译已开启 · 按住 Ctrl 看原文', 'ok');
+  },
+  stop() {
+    const was = on;
+    stop();
+    if (was) notice('屏幕翻译已关闭', 'off');
+  },
+  isOn() { return on; },
+  dispose() { stop(); },
+};

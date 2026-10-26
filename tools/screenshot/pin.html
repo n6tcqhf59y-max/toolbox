@@ -1,0 +1,373 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+  .frame {
+    position: absolute; inset: var(--pad, 24px); box-sizing: border-box; cursor: move;
+    border: 1.5px solid rgba(120,185,255,0.75);
+    box-shadow: 0 14px 36px rgba(0,0,0,0.55);
+    background: #000 center / 100% 100% no-repeat;
+    transition: box-shadow .18s ease, border-color .18s ease;
+  }
+  .frame:hover { border-color: rgba(150,205,255,0.95); box-shadow: 0 16px 40px rgba(0,0,0,0.6); }
+  body:not(:focus-within) .frame { }
+  body.pop .frame { animation: pop .34s cubic-bezier(.3,1.35,.5,1) both; }
+  @keyframes pop { from { opacity: 0; transform: scale(.88); } }
+  body.closing .frame { animation: out .16s cubic-bezier(.4,0,1,1) both; }
+  @keyframes out { to { opacity: 0; transform: scale(.94); } }
+  #badge {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    padding: 6px 12px; border-radius: 999px; pointer-events: none; opacity: 0;
+    font: 600 13px "Segoe UI", system-ui, sans-serif; color: #fff;
+    background: rgba(20,24,32,0.75); transition: opacity .2s ease;
+  }
+  #badge.show { opacity: 1; }
+  #badge.busy::before {
+    content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 7px; vertical-align: -1px;
+    border: 2px solid rgba(255,255,255,0.35); border-top-color: #fff; border-radius: 50%;
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* 译文层：每段一个块，原位盖住英文。坐标按图片百分比，字号随缩放（--s）走 */
+  #tr { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  #tr .b {
+    position: absolute; box-sizing: border-box; padding: 0 .15em; border-radius: 2px;
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; line-height: 1.25;
+    font-size: calc(var(--fs) * var(--s, 1) * 1px);
+    white-space: pre-wrap; word-break: break-word; overflow: hidden;
+    opacity: 0; transform: translateY(2px);
+    transition: opacity .25s ease, transform .3s cubic-bezier(.3,1.3,.5,1);
+  }
+  body.tr-on #tr .b { opacity: 1; transform: none; }
+  /* 右上角 译/原 切换：翻译过才出现，悬停钉图时显示 */
+  #trbtn {
+    position: absolute; top: 6px; right: 6px; display: none; height: 22px; padding: 0 9px;
+    border: 0; border-radius: 999px; cursor: pointer;
+    font: 600 12px "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; color: #fff;
+    background: rgba(20,24,32,0.72); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.18), 0 2px 8px rgba(0,0,0,0.35);
+    opacity: 0; transition: opacity .15s ease, background .15s ease;
+  }
+  body.tr-ready #trbtn { display: block; }
+  .frame:hover #trbtn { opacity: 1; }
+  #trbtn:hover { background: rgba(80,150,255,0.85); }
+  /* 选字：识别出的文字可以划选，选中的高亮盖在最上面（译文层之上） */
+  #sel { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  #sel .hl { position: absolute; background: rgba(80,150,255,0.36); border-radius: 2px; }
+  .frame.text { cursor: text; }
+</style>
+</head>
+<body>
+<div class="frame" id="frame"><div id="tr"></div><div id="sel"></div><button id="trbtn"></button></div>
+<div id="badge"></div>
+<script>
+const frame = document.getElementById('frame'), badge = document.getElementById('badge')
+const trLayer = document.getElementById('tr'), trBtn = document.getElementById('trbtn')
+let badgeTimer = null
+let base = null, img = null
+
+window.pin.onInit(async ({ src, pad, pop, baseW, baseH }) => {
+  document.body.style.setProperty('--pad', pad + 'px')
+  base = { w: baseW, h: baseH }
+  img = new Image()
+  img.src = src
+  try { await img.decode() } catch {}
+  frame.style.backgroundImage = `url("${src}")`
+  if (pop) document.body.classList.add('pop')
+  requestAnimationFrame(() => requestAnimationFrame(() => window.pin.ready()))
+})
+
+function close() {
+  if (document.body.classList.contains('closing')) return
+  document.body.classList.add('closing')
+  setTimeout(() => window.pin.close(), 160)
+}
+window.pin.onClosing(close)
+
+frame.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return
+  if (e.target === trBtn) return
+  // 按在识别出的字上 = 划选（按住 Ctrl 仍然是拖窗口）；按在空白处 = 拖窗口
+  if (T && !e.ctrlKey) {
+    const h = hitAt(e, true)
+    if (h >= 0) {
+      e.preventDefault()
+      if (e.detail >= 2) {
+        // 双击：一行；三击：整段
+        const t0 = T.toks[h]
+        selectWhere(e.detail >= 3 ? (t) => t.bi === t0.bi : (t) => t.li === t0.li)
+        return
+      }
+      anchor = focus = h; selecting = true; pressAt = { x: e.clientX, y: e.clientY }; renderSel()
+      return
+    }
+    clearSel()
+  }
+  window.pin.drag(true)
+  const up = () => { window.pin.drag(false); removeEventListener('mouseup', up); removeEventListener('blur', up) }
+  addEventListener('mouseup', up)
+  addEventListener('blur', up)
+})
+frame.addEventListener('dblclick', (e) => { if (!(T && hitAt(e, true) >= 0)) close() })
+addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { if (anchor >= 0) clearSel(); else close(); return }
+  if (e.ctrlKey && (e.key === 'c' || e.key === 'C') && anchor >= 0) copySel()
+  if (e.ctrlKey && (e.key === 'a' || e.key === 'A') && T && T.toks.length) { e.preventDefault(); selectWhere(() => true) }
+})
+addEventListener('contextmenu', (e) => { e.preventDefault(); window.pin.menu() })
+addEventListener('wheel', (e) => {
+  e.preventDefault()
+  window.pin.wheel(e.deltaY < 0, e.clientX, e.clientY)
+}, { passive: false })
+window.pin.onScale((s) => {
+  frame.style.setProperty('--s', s)
+  if (badge.classList.contains('busy')) return
+  badge.textContent = Math.round(s * 100) + '%'
+  badge.classList.add('show')
+  clearTimeout(badgeTimer)
+  badgeTimer = setTimeout(() => badge.classList.remove('show'), 700)
+})
+
+// ---- 选字 ----
+// 主进程识别好全图文字后发 pin-text：{ W, H, lines:[{ b, box, words:[{ s, x, y, w, h, cs }] }] }，坐标是图片像素。
+// 和选字翻译同一套划选：摊到每个字，拖动两头扩到整词，单击 = 词、双击 = 行、三击 = 整段；松手自动复制。
+const selLayer = document.getElementById('sel')
+const CJK = /[⺀-鿿豈-﫿　-〿＀-￯]/
+let T = null, anchor = -1, focus = -1, selecting = false, pressAt = null
+
+window.pin.onText((d) => {
+  if (d.error || !d.lines || !d.lines.length) return
+  const toks = []
+  d.lines.forEach((l, li) => l.words.forEach((w, wi) => {
+    const cs = w.cs || [...w.s].map((c, k, all) => [c, w.x + w.w * k / all.length, w.w / all.length])
+    for (const [s, x, cw] of cs) toks.push({ li, wi, bi: l.b != null ? l.b : li, s, x, y: l.box.y, w: cw, h: l.box.h })
+  }))
+  T = { W: d.W, H: d.H, toks }
+  if (!badge.classList.contains('busy')) showBadge('可以直接划选文字复制 · 空白处或按住 Ctrl 拖动', false, 2200)
+})
+
+// 鼠标位置 → 图片像素 → 最近的字。strict：必须落在那个字所在行上、离字不远
+function hitAt(e, strict) {
+  if (!T) return -1
+  const r = frame.getBoundingClientRect()
+  const x = (e.clientX - r.left - frame.clientLeft) / frame.clientWidth * T.W
+  const y = (e.clientY - r.top - frame.clientTop) / frame.clientHeight * T.H
+  let best = -1, bd = Infinity, bdx = 0, bdy = 0
+  for (let i = 0; i < T.toks.length; i++) {
+    const t = T.toks[i]
+    const dy = y < t.y ? t.y - y : y > t.y + t.h ? y - (t.y + t.h) : 0
+    const dx = x < t.x ? t.x - x : x > t.x + t.w ? x - (t.x + t.w) : 0
+    const d = dy * 4 + dx
+    if (d < bd) { bd = d; best = i; bdx = dx; bdy = dy }
+  }
+  if (strict && best >= 0 && (bdy > T.toks[best].h * 0.3 || bdx > T.toks[best].h * 0.8)) return -1
+  return best
+}
+
+// 两头扩到整词（英文半个词没意义；汉字一个字一个词）
+function selRange() {
+  const toks = T.toks
+  let a = Math.min(anchor, focus), b = Math.max(anchor, focus)
+  const same = (p, q) => p.li === q.li && p.wi === q.wi
+  while (a > 0 && same(toks[a - 1], toks[a])) a--
+  while (b < toks.length - 1 && same(toks[b + 1], toks[b])) b++
+  return [a, b]
+}
+
+function renderSel() {
+  selLayer.textContent = ''
+  if (!T || anchor < 0) return
+  const [a, b] = selRange(), per = new Map()
+  for (let i = a; i <= b; i++) {
+    const t = T.toks[i]
+    const r = per.get(t.li) || { x0: Infinity, x1: -Infinity, y: t.y, h: t.h }
+    r.x0 = Math.min(r.x0, t.x); r.x1 = Math.max(r.x1, t.x + t.w)
+    per.set(t.li, r)
+  }
+  for (const r of per.values()) {
+    const el = document.createElement('div')
+    el.className = 'hl'
+    Object.assign(el.style, {
+      left: ((r.x0 - 1) / T.W * 100) + '%', top: ((r.y - 1) / T.H * 100) + '%',
+      width: ((r.x1 - r.x0 + 2) / T.W * 100) + '%', height: ((r.h + 2) / T.H * 100) + '%',
+    })
+    selLayer.appendChild(el)
+  }
+}
+
+function selText() {
+  if (!T || anchor < 0) return ''
+  const [a, b] = selRange()
+  let out = '', prev = null
+  for (let i = a; i <= b; i++) {
+    const t = T.toks[i]
+    if (prev && (prev.li !== t.li || prev.wi !== t.wi)) {
+      // 换段换行；同段换词时两边都不是汉字才补空格
+      if (prev.bi !== t.bi) out += '\n'
+      else if (!CJK.test(prev.s) && !CJK.test(t.s)) out += ' '
+    }
+    out += t.s
+    prev = t
+  }
+  return out.trim()
+}
+
+function copySel() {
+  const text = selText()
+  if (!text) return
+  window.pin.copyText(text)
+  showBadge(text.length > 18 ? `已复制 ${text.length} 个字` : `已复制：${text}`, false, 1100)
+}
+function selectWhere(pred) {
+  anchor = T.toks.findIndex(pred)
+  focus = T.toks.length - 1 - [...T.toks].reverse().findIndex(pred)
+  selecting = false
+  renderSel(); copySel()
+}
+function clearSel() { anchor = focus = -1; selecting = false; renderSel() }
+
+addEventListener('mousemove', (e) => {
+  if (!T) return
+  if (selecting) {
+    const f = hitAt(e, false)
+    if (f >= 0 && f !== focus) { focus = f; renderSel() }
+    return
+  }
+  frame.classList.toggle('text', !e.ctrlKey && hitAt(e, true) >= 0)
+})
+addEventListener('mouseup', (e) => {
+  if (e.button !== 0 || !selecting) return
+  selecting = false
+  // 没怎么动 = 单击：选中那个词
+  if (pressAt && Math.abs(e.clientX - pressAt.x) < 4 && Math.abs(e.clientY - pressAt.y) < 4) {
+    const t0 = T.toks[anchor]
+    selectWhere((t) => t.li === t0.li && t.wi === t0.wi)
+    return
+  }
+  const f = hitAt(e, false)
+  if (f >= 0) focus = f
+  renderSel(); copySel()
+})
+
+// ---- 翻译 ----
+function showBadge(text, busy, ms) {
+  clearTimeout(badgeTimer)
+  badge.textContent = text
+  badge.classList.toggle('busy', !!busy)
+  badge.classList.add('show')
+  if (ms) badgeTimer = setTimeout(() => badge.classList.remove('show', 'busy'), ms)
+}
+window.pin.onTrBusy(() => showBadge('正在识别翻译…', true))
+window.pin.onTrShow((on) => {
+  document.body.classList.toggle('tr-on', on)
+  trBtn.textContent = on ? '原文' : '译文'
+})
+window.pin.onTr((r) => {
+  badge.classList.remove('busy')
+  if (r.error) { showBadge('翻译失败：' + r.error, false, 2500); return }
+  if (!r.blocks.length) { showBadge('没有识别到英文', false, 1600); return }
+  badge.classList.remove('show')
+  render(r)
+  document.body.classList.add('tr-ready')
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    document.body.classList.add('tr-on')
+    trBtn.textContent = '原文'
+  }))
+})
+trBtn.addEventListener('mousedown', (e) => e.stopPropagation())
+trBtn.addEventListener('dblclick', (e) => e.stopPropagation())
+trBtn.addEventListener('click', (e) => { e.stopPropagation(); window.pin.trToggle() })
+
+// 每段：底色取段落框外一圈像素里最多的颜色，字色取框内离底色最远的那批像素的平均
+function render({ width: W, height: H, blocks }) {
+  const cv = document.createElement('canvas')
+  cv.width = img.naturalWidth || W; cv.height = img.naturalHeight || H
+  const g = cv.getContext('2d', { willReadFrequently: true })
+  g.drawImage(img, 0, 0)
+  const kx = cv.width / W, ky = cv.height / H
+  const px = (x, y) => {
+    x = Math.max(0, Math.min(cv.width - 1, Math.round(x * kx))); y = Math.max(0, Math.min(cv.height - 1, Math.round(y * ky)))
+    const d = g.getImageData(x, y, 1, 1).data
+    return [d[0], d[1], d[2]]
+  }
+  const dist = (a, b) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2])
+  const toCss = (c) => `rgb(${c.map(Math.round).join(',')})`
+  // 量字号用：按 DIP 宽度排版，找能塞进原段落框的最大字号
+  const probe = document.createElement('div')
+  probe.className = 'b'
+  probe.style.cssText = 'visibility:hidden;opacity:1;transform:none;left:0;top:0;height:auto'
+  const dipK = base.w / W
+  trLayer.textContent = ''
+  trLayer.appendChild(probe)
+  for (const b of blocks) {
+    // 底色
+    const pad = Math.max(2, b.lh * 0.25), ring = []
+    const x0 = b.x - pad, y0 = b.y - pad, x1 = b.x + b.w + pad, y1 = b.y + b.h + pad
+    const n = 24
+    for (let i = 0; i <= n; i++) {
+      const t = i / n
+      ring.push(px(x0 + (x1 - x0) * t, y0), px(x0 + (x1 - x0) * t, y1), px(x0, y0 + (y1 - y0) * t), px(x1, y0 + (y1 - y0) * t))
+    }
+    const buckets = new Map()
+    for (const c of ring) {
+      const key = c.map((v) => v >> 4).join(',')
+      const e = buckets.get(key) || { n: 0, s: [0, 0, 0] }
+      e.n++; e.s[0] += c[0]; e.s[1] += c[1]; e.s[2] += c[2]
+      buckets.set(key, e)
+    }
+    const top = [...buckets.values()].sort((a, c) => c.n - a.n)[0]
+    const bg = top.s.map((v) => v / top.n)
+    // 字色
+    const inner = []
+    const sx = Math.max(1, b.w / 60), sy = Math.max(1, b.h / 20)
+    for (let y = b.y; y < b.y + b.h; y += sy) for (let x = b.x; x < b.x + b.w; x += sx) inner.push(px(x, y))
+    inner.sort((a, c) => dist(c, bg) - dist(a, bg))
+    const far = inner.slice(0, Math.max(1, Math.round(inner.length * 0.08)))
+    let fg = [0, 1, 2].map((i) => far.reduce((s, c) => s + c[i], 0) / far.length)
+    if (dist(fg, bg) < 120) fg = (bg[0] * 0.3 + bg[1] * 0.59 + bg[2] * 0.11) > 140 ? [20, 20, 20] : [245, 245, 245]
+
+    // 排版和屏幕翻译浮层同一套（overlay.html layout）：译文每行中线对齐原文对应行中线、行距 = 原文行距，
+    // 字号 = 原文字号（layout.js 按字母类型从框高换算）× 0.95；塞不进原行数最多缩到 0.8，再不行往下多排几行。
+    // 以前从框高 0.8 一路缩到 9px：没有高字母的行框只有字号一半高，译文就特别小，多行时全挤在框顶像挪了位置。
+    const ex = Math.min(pad, b.x), ey = Math.min(pad * 0.6, b.y)
+    const em = b.lh, nl = b.n || 1
+    const pitch = nl > 1 && b.pitch ? b.pitch : em * 1.3
+    const mid0 = b.mid0 != null ? b.mid0 : b.y + b.h / 2
+    probe.style.width = (b.w + ex * 2) * dipK + 'px'
+    probe.textContent = b.zh
+    const minFs = Math.max(9, em * 0.8 * dipK)
+    let fs = Math.max(minFs, em * 0.95 * dipK), lhPx = 0, lines = 0
+    const measure = () => {
+      lhPx = Math.max(pitch * dipK, fs * 1.12)
+      probe.style.setProperty('--fs', fs)
+      probe.style.fontSize = fs + 'px'
+      probe.style.lineHeight = lhPx + 'px'
+      lines = Math.max(1, Math.round(probe.scrollHeight / lhPx))
+    }
+    measure()
+    while (lines > nl && fs > minFs) { fs = Math.max(minFs, fs - 0.5); measure() }
+    const lhImg = lhPx / dipK
+    const textTop = mid0 - lhImg / 2
+    const boxTop = Math.max(0, Math.min(textTop, b.y - ey))
+    const boxBottom = Math.min(H, Math.max(textTop + lines * lhImg, b.y + b.h + ey))
+    const el = document.createElement('div')
+    el.className = 'b'
+    el.textContent = b.zh
+    el.title = b.text
+    el.style.setProperty('--fs', fs)
+    Object.assign(el.style, {
+      left: ((b.x - ex) / W * 100) + '%', top: (boxTop / H * 100) + '%',
+      width: ((b.w + ex * 2) / W * 100) + '%', height: ((boxBottom - boxTop) / H * 100) + '%',
+      paddingTop: `calc(${Math.max(0, textTop - boxTop) * dipK}px * var(--s, 1))`,
+      lineHeight: `calc(${lhPx}px * var(--s, 1))`,
+      background: toCss(bg), color: toCss(fg),
+    })
+    trLayer.appendChild(el)
+  }
+  probe.remove()
+}
+</script>
+</body>
+</html>

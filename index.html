@@ -1,0 +1,1278 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>工具箱</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: transparent; user-select: none;
+  }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  .err {
+    position: fixed; inset: 40px; z-index: 9; color: #fff; background: #b3261e;
+    font: 13px/1.6 Consolas, monospace; padding: 16px; border-radius: 8px;
+    white-space: pre-wrap; display: none;
+  }
+
+  /* 拖动手柄：只在顶部一条，JS 驱动（见 winDrag），不是原生 app-region:drag，
+     否则会把 wheel/click 一起吃掉。 */
+  .drag { position: fixed; top: 0; left: 0; right: 0; height: 30px; z-index: 3; -webkit-app-region: no-drag; }
+
+  /* 自定义缩放手柄，贴着可见玻璃边缘，避开真正的窗口最外沿（透明无边框窗口那
+     一圈原生缩放条太薄，几乎抓不到）。 */
+  .rz { position: fixed; z-index: 7; -webkit-app-region: no-drag; }
+  .rz.n  { top: 0;    left: 14px; right: 14px; height: 8px;  cursor: ns-resize; }
+  .rz.s  { bottom: 0; left: 14px; right: 14px; height: 8px;  cursor: ns-resize; }
+  .rz.w  { left: 0;   top: 14px;  bottom: 14px; width: 8px;  cursor: ew-resize; }
+  .rz.e  { right: 0;  top: 14px;  bottom: 14px; width: 8px;  cursor: ew-resize; }
+  .rz.nw { top: 0;    left: 0;    width: 16px; height: 16px; cursor: nwse-resize; }
+  .rz.ne { top: 0;    right: 0;   width: 16px; height: 16px; cursor: nesw-resize; }
+  .rz.sw { bottom: 0; left: 0;    width: 16px; height: 16px; cursor: nesw-resize; }
+  .rz.se { bottom: 0; right: 0;   width: 16px; height: 16px; cursor: nwse-resize; }
+  body.maximized .rz { display: none; }
+
+  /* --- 左上角 ☰ 玻璃块（照搬参考项目 .tagchip / .tagpop）---
+     玻璃本体和卡片一样由 shader 画（.glass-el 会被量进 uCards），DOM 这层只画
+     凸起的亮边/暗底和一层渐变。 */
+  .menubar {
+    position: fixed; z-index: 6; top: 8px; left: 16px;
+    display: flex; gap: 8px; -webkit-app-region: no-drag;
+  }
+  .menuchip {
+    position: relative;
+    display: inline-flex; align-items: center; justify-content: center;
+    height: 36px; min-width: 64px; padding: 0 20px;
+    border-radius: 999px; cursor: pointer; border: 0;
+    background: transparent;
+    color: #f6f8fc; font-family: "Segoe UI", system-ui, sans-serif;
+    font-size: 16px; font-weight: 600;
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,0.34),
+      inset 0 -2px 4px rgba(0,0,0,0.26),
+      inset 0 0 0 1px rgba(255,255,255,0.10),
+      0 4px 10px rgba(0,0,0,0.30),
+      0 1px 2px rgba(0,0,0,0.22);
+    text-shadow: 0 1px 2px rgba(0,0,0,0.45);
+    transition: box-shadow .18s ease, transform .14s ease;
+  }
+  .menuchip::before {
+    content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    background: linear-gradient(to bottom,
+      rgba(255,255,255,0.16), rgba(255,255,255,0.03) 52%, rgba(0,0,0,0.10));
+  }
+  .menuchip > * { position: relative; }
+  .menuchip:hover {
+    transform: translateY(-1px);
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,0.44),
+      inset 0 -2px 4px rgba(0,0,0,0.24),
+      inset 0 0 0 1px rgba(255,255,255,0.16),
+      0 6px 14px rgba(0,0,0,0.34),
+      0 1px 2px rgba(0,0,0,0.22);
+  }
+  .menuchip.on {
+    transform: translateY(0);
+    box-shadow:
+      inset 0 2px 5px rgba(0,0,0,0.30),
+      inset 0 -1.5px 0 rgba(255,255,255,0.26),
+      inset 0 0 0 1px rgba(255,255,255,0.30),
+      0 1px 3px rgba(0,0,0,0.24);
+  }
+  .menuchip.on::before {
+    background: linear-gradient(to bottom,
+      rgba(0,0,0,0.12), rgba(255,255,255,0.04) 55%, rgba(255,255,255,0.12));
+  }
+
+  .menupop {
+    position: fixed; z-index: 8; display: none;
+    width: 240px; min-height: 120px; padding: 16px;
+    border-radius: 16px; box-sizing: border-box;
+    font-family: "Segoe UI", system-ui, sans-serif; color: rgba(255,255,255,0.55); font-size: 13px;
+    background: rgba(18,22,30,0.45);  /* 压一层暗，盖在卡片上时底下的字别透出来 */
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,0.30),
+      inset 0 -2px 4px rgba(0,0,0,0.22),
+      inset 0 0 0 1px rgba(255,255,255,0.12),
+      0 10px 28px rgba(0,0,0,0.38);
+    transform-origin: 24px 0;
+    -webkit-app-region: no-drag;
+  }
+  .menupop.show { display: block; }
+  /* 快捷键设置页内容多，底下卡片的字透上来会和列表叠在一起，底色压深 */
+  .menupop.wide { width: 420px; background: rgba(16,20,28,0.86); }
+
+  /* 菜单项 */
+  .mp-item {
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    height: 40px; padding: 0 12px; border: 0; border-radius: 10px; cursor: pointer;
+    font: 600 14px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #f4f7fc; text-align: left;
+    background: rgba(255,255,255,0.06);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.10), inset 0 0 0 1px rgba(255,255,255,0.06);
+    transition: background .14s ease;
+  }
+  .mp-item:hover { background: rgba(120,185,255,0.26); }
+  .mp-item .ic { width: 20px; text-align: center; font-size: 16px; }
+  .mp-item .arrow { margin-left: auto; opacity: .5; }
+  .mp-item + .mp-item { margin-top: 8px; }
+  /* 开机启动开关：和卡片开启态同一个浅蓝青 */
+  .mp-item .sw {
+    margin-left: auto; position: relative; flex: none; width: 34px; height: 20px; border-radius: 999px;
+    background: rgba(255,255,255,0.16); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.14);
+    transition: background .2s ease, box-shadow .2s ease;
+  }
+  .mp-item .sw::after {
+    content: ''; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.35); transition: transform .22s cubic-bezier(.3,1.3,.5,1);
+  }
+  .mp-item[aria-checked="true"] .sw { background: rgba(90,200,220,0.75); box-shadow: inset 0 0 0 1px rgba(160,235,245,0.75); }
+  .mp-item[aria-checked="true"] .sw::after { transform: translateX(14px); }
+  .mp-item.busy { pointer-events: none; opacity: .7; }
+
+  /* 快捷键设置页 */
+  .hk-head { display: flex; align-items: center; gap: 8px; margin: -4px 0 10px; }
+  .hk-back {
+    width: 30px; height: 30px; border: 0; border-radius: 8px; cursor: pointer;
+    background: transparent; color: rgba(255,255,255,0.8); font-size: 18px;
+  }
+  .hk-back:hover { background: rgba(255,255,255,0.12); }
+  .hk-title { font: 600 15px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #f4f7fc; }
+  .hk-list { display: flex; flex-direction: column; gap: 6px; }
+  .hk-row {
+    display: grid; grid-template-columns: 26px 1fr auto auto; align-items: center; gap: 8px;
+    padding: 6px 8px; border-radius: 10px; background: rgba(255,255,255,0.05);
+  }
+  .hk-row .ic { font-size: 16px; text-align: center; }
+  .hk-row .nm { font: 600 13px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #eef2f8; }
+  .hk-key {
+    min-width: 96px; height: 30px; padding: 0 12px; border: 0; border-radius: 8px; cursor: pointer;
+    font: 600 13px "Segoe UI", system-ui, sans-serif; color: #fff; letter-spacing: .2px;
+    background: rgba(0,0,0,0.28);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.20), 0 1px 0 rgba(255,255,255,0.10);
+    transition: background .14s ease, box-shadow .14s ease;
+  }
+  .hk-key:hover { background: rgba(120,185,255,0.26); }
+  .hk-key.none { color: rgba(255,255,255,0.45); font-weight: 500; }
+  .hk-key.rec {
+    background: rgba(80,150,255,0.45); box-shadow: inset 0 0 0 1.5px rgba(150,200,255,0.95);
+    animation: hkPulse 1.1s ease-in-out infinite;
+  }
+  @keyframes hkPulse { 50% { box-shadow: inset 0 0 0 1.5px rgba(150,200,255,0.4); } }
+  .hk-reset {
+    height: 30px; padding: 0 10px; border: 0; border-radius: 8px; cursor: pointer;
+    font: 12px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: rgba(255,255,255,0.7);
+    background: transparent; visibility: hidden;
+  }
+  .hk-reset.show { visibility: visible; }
+  .hk-reset:hover { background: rgba(255,255,255,0.12); color: #fff; }
+  .hk-msg { grid-column: 2 / -1; font-size: 12px; margin-top: -2px; }
+  .hk-msg.err { color: #ff8a8a; }
+  .hk-msg.warn { color: #ffcf7a; }
+  .hk-msg.ok { color: #7fe0a8; }
+  .hk-tip { margin-top: 10px; font-size: 12px; line-height: 1.6; color: rgba(255,255,255,0.5); }
+  .menupop.opening { animation: popIn .30s cubic-bezier(.32,1.12,.5,1) both; }
+  .menupop.closing { animation: popOut .18s cubic-bezier(.4,0,1,1) both; }
+  @keyframes popIn {
+    0%   { opacity: 0; transform: translateY(-6px) scale(.975); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes popOut {
+    0%   { opacity: 1; transform: translateY(0) scale(1); }
+    100% { opacity: 0; transform: translateY(-5px) scale(.98); }
+  }
+
+  /* --- window controls --- */
+  .controls {
+    position: fixed; z-index: 6; top: 8px; right: 16px;
+    display: flex; gap: 4px;
+    -webkit-app-region: no-drag;
+  }
+  .controls {
+    --ink: rgba(255,255,255,0.92);
+    --ink-shadow: drop-shadow(0 1px 2px rgba(0,0,0,0.5)) drop-shadow(0 0 3px rgba(0,0,0,0.3));
+  }
+  .ctl {
+    width: 34px; height: 34px; padding: 0;
+    background: transparent; border: 0; cursor: pointer;
+    border-radius: 9px; transition: background 130ms ease;
+  }
+  .ctl svg { width: 100%; height: 100%; display: block; filter: var(--ink-shadow); transition: filter .3s ease; }
+  .ctl svg path, .ctl svg rect {
+    fill: none; stroke: var(--ink);
+    stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round;
+    transition: stroke .3s ease;
+  }
+  #btnMax { position: relative; }
+  #btnMax svg { position: absolute; inset: 0; }
+  #btnMax .ic-restore { display: none; }
+  body.maximized #btnMax .ic-max { display: none; }
+  body.maximized #btnMax .ic-restore { display: block; }
+  .ctl:hover { background: rgba(255,255,255,0.14); }
+  .controls.dark-ink .ctl:hover { background: rgba(0,0,0,0.12); }
+  .ctl.close:hover { background: rgba(232,68,54,0.85); }
+  .ctl.close:hover svg path { stroke: rgba(255,255,255,0.96); }
+  .ctl:active { transform: translateY(1px); }
+
+  /* --- content: 工具卡片网格 --- */
+  :root { --paneTop: 54px; }
+  .content {
+    position: fixed; z-index: 4;
+    top: var(--paneTop); bottom: 16px; left: 16px; right: 16px;
+    overflow-y: auto; overflow-x: hidden;
+    -webkit-app-region: no-drag;
+  }
+  .content::-webkit-scrollbar { width: 8px; }
+  .content::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 4px; }
+
+  .tool-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 20px;
+    padding: 4px 6px 20px;
+  }
+
+  /* 每张卡片的玻璃是 WebGL shader 画的（uCards），DOM 层只放文字/开关，没有
+     background 也没有 backdrop-filter —— 加了就会把折射盖死（参考项目踩过的坑）。 */
+  .tool-card {
+    position: relative; aspect-ratio: 1; border-radius: 20px;
+    padding: 20px; display: flex; flex-direction: column; justify-content: space-between;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.10);
+    transition: transform .34s cubic-bezier(.3,1.45,.5,1), box-shadow .3s ease;
+    -webkit-app-region: no-drag; cursor: default;
+    font-family: "Segoe UI", system-ui, sans-serif; color: #eef1f6;
+  }
+  .tool-card { cursor: pointer; overflow: hidden; }
+  .tool-card > * { position: relative; z-index: 1; }
+  /* 压暗层：卡片下半部分渐深，浅色背景上字也看得清（半透明着色，不挡 shader 折射） */
+  .tool-card::before {
+    content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 0;
+    background: linear-gradient(to bottom, rgba(8,12,20,0.18), rgba(8,12,20,0.30) 45%, rgba(8,12,20,0.52));
+  }
+  /* 开启后的颜色：蓝青色渐变 + 亮描边（用户试过更深更饱和的版本，嫌太深，恢复成这个）。
+     开 / 关：点下去立刻切（不等主进程回话，回话不一致再改回来），颜色整体透明度交叉渐变 0.45s。
+     用户试过"从点击处圆形涌开"（clip-path），嫌有小卡顿，改成纯 opacity——只走合成层，不重绘。
+     开的时候顺带：卡片轻弹一下（litPop）、一道斜光扫过（.tool-sheen）、图标弹一下。 */
+  .tool-card::after {
+    content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 0;
+    background:
+      radial-gradient(120% 90% at 20% 0%, rgba(90,170,255,0.55), rgba(40,120,255,0.18) 55%, rgba(0,200,180,0.22));
+    box-shadow: inset 0 0 0 1.5px rgba(140,200,255,0.75), inset 0 1px 0 rgba(255,255,255,0.4);
+    opacity: 0; transition: opacity .45s ease; will-change: opacity;
+  }
+  .tool-card.on::after { opacity: 1; }
+  .tool-card.no-anim::after { transition: none !important; }
+  .tool-card { transition-property: transform, box-shadow; }
+  .tool-card.lit { animation: litPop .45s cubic-bezier(.3,1.5,.5,1); }
+  @keyframes litPop { 0% { scale: .97; } 45% { scale: 1.03; } 100% { scale: 1; } }
+  .tool-card.lit .tool-icon { animation: iconPop .6s cubic-bezier(.3,1.7,.5,1) .08s both; }
+  @keyframes iconPop { 0% { transform: scale(1); } 40% { transform: scale(1.28) rotate(-8deg); } 100% { transform: none; } }
+  .tool-card > .tool-sheen {
+    position: absolute; z-index: 0; inset: -10% -60%; pointer-events: none;
+    background: linear-gradient(105deg, rgba(255,255,255,0) 40%, rgba(255,255,255,0.35) 50%, rgba(255,255,255,0) 60%);
+    transform: translateX(-70%); animation: sheen .7s cubic-bezier(.45,.05,.35,1) .2s forwards;
+  }
+  @keyframes sheen { to { transform: translateX(70%); } }
+  /* 鼠标放上去：整块"突起来"——上浮放大、底下投影加深、顶边高光变亮，弹簧曲线带一点回弹。
+     玻璃是 shader 按卡片矩形画的，过渡期间逐帧重量矩形（followCards），玻璃跟着一起浮。 */
+  .tool-card:hover {
+    transform: translateY(-8px) scale(1.04);
+    box-shadow:
+      inset 0 0 0 1px rgba(255,255,255,0.30), inset 0 1.5px 0 rgba(255,255,255,0.38),
+      0 20px 36px rgba(0,0,0,0.36), 0 6px 12px rgba(0,0,0,0.22);
+  }
+  .tool-card:active { transform: translateY(-3px) scale(.99); transition-duration: .12s; }
+  /* 跟着鼠标走的一团柔光：突起的那块像被灯照着 */
+  .tool-card > .tool-shine {
+    position: absolute; inset: 0; z-index: 0; border-radius: inherit; pointer-events: none;
+    background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 0%), rgba(255,255,255,0.16), rgba(255,255,255,0) 60%);
+    opacity: 0; transition: opacity .3s ease;
+  }
+  .tool-card:hover > .tool-shine { opacity: 1; }
+  /* 等主进程回话（屏幕翻译这类启动要一两秒）：描边呼吸 */
+  .tool-card.pending { animation: pend 1s ease-in-out infinite; }
+  @keyframes pend { 50% { box-shadow: inset 0 0 0 1.5px rgba(140,200,255,0.8); } }
+
+  /* 长按拖动排序（像手机桌面）：拖着的那张放大跟手，其它卡片 FLIP 动画让位；
+     排序期间关掉 hover/active 的位移，不然和 inline transform 打架。
+     不做手机那种抖动：玻璃是 shader 按轴对齐矩形画的，DOM 一转文字就和玻璃错开。 */
+  .tool-grid.sorting .tool-card { cursor: grabbing; }
+  .tool-grid.sorting .tool-card:hover,
+  .tool-grid.sorting .tool-card:active { transform: none; }
+  .tool-grid.sorting .tool-shine { opacity: 0 !important; }
+  .tool-card.pressing { transform: scale(.97); transition: transform .45s ease; }
+  .tool-card.dragging {
+    z-index: 10; transition: none !important; cursor: grabbing;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.38), 0 18px 40px rgba(0,0,0,0.35);
+  }
+
+  .tool-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .tool-icon { font-size: 40px; line-height: 1; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.45)); }
+  /* 工具名放大居中：一眼认出是什么工具 */
+  .tool-mid { min-width: 0; text-align: center; }
+  .tool-name {
+    font-size: 24px; font-weight: 700; color: #fff; letter-spacing: .3px;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.75), 0 0 10px rgba(0,0,0,0.45);
+  }
+  .tool-desc {
+    margin-top: 7px; font-size: 13.5px; line-height: 1.45; color: rgba(255,255,255,0.9);
+    text-shadow: 0 1px 2px rgba(0,0,0,0.8), 0 0 8px rgba(0,0,0,0.4);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .tool-bottom { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .tool-status {
+    font-size: 12.5px; font-weight: 500; color: rgba(255,255,255,0.85); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.8);
+  }
+  /* 开关型工具正在运行（快捷键启动的）：右下角一颗呼吸的小绿点。卡片颜色只表示"启用"，运行与否看这颗点 */
+  .tool-run-dot {
+    flex: none; width: 9px; height: 9px; border-radius: 50%; background: #4ade80;
+    box-shadow: 0 0 0 2px rgba(74,222,128,0.25), 0 0 10px rgba(74,222,128,0.8);
+    opacity: 0; transform: scale(.4); transition: opacity .3s ease, transform .35s cubic-bezier(.3,1.6,.5,1);
+  }
+  .tool-card.running .tool-run-dot { opacity: 1; transform: none; animation: runPulse 1.8s ease-in-out .35s infinite; }
+  @keyframes runPulse { 50% { box-shadow: 0 0 0 4px rgba(74,222,128,0.12), 0 0 14px rgba(74,222,128,0.95); } }
+  .empty-hint {
+    grid-column: 1 / -1; text-align: center; padding: 40px 0;
+    color: rgba(255,255,255,0.45); font: 13px "Segoe UI", system-ui, sans-serif;
+  }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div class="err" id="err"></div>
+<div class="drag"></div>
+
+<div class="rz n"></div><div class="rz s"></div><div class="rz w"></div><div class="rz e"></div>
+<div class="rz nw"></div><div class="rz ne"></div><div class="rz sw"></div><div class="rz se"></div>
+
+<div class="menubar">
+  <button class="menuchip glass-el" id="menuChip" title="菜单"><span>☰</span></button>
+</div>
+<div class="menupop glass-el" id="menuPop">
+  <div id="mpMenu">
+    <button class="mp-item" id="mpHotkeys"><span class="ic">⌨</span>快捷键设置<span class="arrow">›</span></button>
+    <button class="mp-item" id="mpAutostart" role="switch" aria-checked="false"><span class="ic">⏻</span>开机启动<span class="sw"></span></button>
+  </div>
+  <div id="mpHotkeysView" hidden>
+    <div class="hk-head"><button class="hk-back" id="hkBack" title="返回">‹</button><span class="hk-title">快捷键设置</span></div>
+    <div class="hk-list" id="hkList"></div>
+    <div class="hk-tip">点快捷键后直接按新组合（要带 Alt / Ctrl / Win，或用 F1–F12）<br>Esc 取消 · Backspace 清除这个快捷键</div>
+  </div>
+</div>
+
+<div class="controls">
+  <button class="ctl" id="btnMin" title="Minimize">
+    <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+  </button>
+  <button class="ctl" id="btnMax" title="Maximize">
+    <svg viewBox="0 0 24 24" class="ic-max"><rect x="6" y="6" width="12" height="12" rx="3"/></svg>
+    <svg viewBox="0 0 24 24" class="ic-restore">
+      <rect x="5.5" y="8.5" width="10" height="10" rx="2.5"/>
+      <path d="M8.5 8.5V8a2.5 2.5 0 0 1 2.5-2.5h5A2.5 2.5 0 0 1 18.5 8v5a2.5 2.5 0 0 1-2.5 2.5h-.5"/>
+    </svg>
+  </button>
+  <button class="ctl close" id="btnClose" title="Close">
+    <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+  </button>
+</div>
+
+<div class="content" id="content">
+  <div class="tool-grid" id="toolGrid"></div>
+</div>
+
+<script id="vs" type="x-shader/x-vertex">
+attribute vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+</script>
+
+<script id="fs" type="x-shader/x-fragment">
+precision highp float;
+
+uniform sampler2D uBg;
+uniform vec2  uRes;
+uniform vec2  uWinPos;
+uniform vec2  uScreenSize;
+uniform vec2  uCenter;
+uniform vec2  uHalf;
+uniform float uRadius;
+uniform float uThick;
+uniform float uRefract;
+uniform float uCA;
+uniform float uBlur;
+uniform float uTint;
+
+#define MAX_CARDS 16
+uniform vec4  uCards[MAX_CARDS];
+uniform int   uCardCount;
+uniform float uCardRadius;
+uniform float uCardThick;
+uniform float uCardRefract;
+uniform float uCardBlur;
+uniform float uCardTint;
+
+float sdRoundBox(vec2 p, vec2 b, float r) {
+  vec2 q = abs(p) - b + r;
+  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+
+vec3 bg(vec2 frag) {
+  vec2 sp = uWinPos + vec2(frag.x, uRes.y - frag.y);
+  return texture2D(uBg, sp / uScreenSize).rgb;
+}
+
+vec3 bgBlur(vec2 frag, float r) {
+  if (r < 0.5) return bg(frag);
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 12; i++) {
+    float a = float(i) * 2.39996;
+    float rr = r * sqrt((float(i) + 0.5) / 12.0);
+    acc += bg(frag + vec2(cos(a), sin(a)) * rr);
+  }
+  return acc / 12.0;
+}
+
+void main() {
+  vec2 frag = gl_FragCoord.xy;
+  vec2 p = frag - uCenter;
+  float d = sdRoundBox(p, uHalf, uRadius);
+
+  if (d > 1.5) { gl_FragColor = vec4(0.0); return; }
+
+  float e = 1.0;
+  vec2 g = normalize(vec2(
+    sdRoundBox(p + vec2(e, 0.0), uHalf, uRadius) - sdRoundBox(p - vec2(e, 0.0), uHalf, uRadius),
+    sdRoundBox(p + vec2(0.0, e), uHalf, uRadius) - sdRoundBox(p - vec2(0.0, e), uHalf, uRadius)
+  ) + 1e-6);
+
+  float t = clamp(-d / uThick, 0.0, 1.0);
+  float bend = pow(1.0 - t, 3.0);
+  vec2 off = g * bend * uRefract;
+
+  float blur = uBlur * (0.35 + 0.65 * t);
+  float tint = uTint;
+
+  float cardBend = 0.0;
+  vec2 cardN = vec2(0.0);
+  if (uCardCount > 0) {
+    float dc = 1e9;
+    vec2 cCenter = vec2(0.0), cHalf = vec2(0.0);
+    for (int i = 0; i < MAX_CARDS; i++) {
+      if (i < uCardCount) {
+        float di = sdRoundBox(frag - uCards[i].xy, uCards[i].zw, uCardRadius);
+        if (di < dc) { dc = di; cCenter = uCards[i].xy; cHalf = uCards[i].zw; }
+      }
+    }
+    if (dc < 0.0) {
+      vec2 cp = frag - cCenter;
+      vec2 gc = normalize(vec2(
+        sdRoundBox(cp + vec2(e, 0.0), cHalf, uCardRadius) - sdRoundBox(cp - vec2(e, 0.0), cHalf, uCardRadius),
+        sdRoundBox(cp + vec2(0.0, e), cHalf, uCardRadius) - sdRoundBox(cp - vec2(0.0, e), cHalf, uCardRadius)
+      ) + 1e-6);
+      float ct = clamp(-dc / uCardThick, 0.0, 1.0);
+      cardBend = pow(1.0 - ct, 3.0);
+      cardN = gc;
+      off  += gc * cardBend * uCardRefract;
+      blur += uCardBlur * (0.45 + 0.55 * ct);
+      tint += uCardTint;
+    }
+  }
+
+  vec3 col;
+  col.r = bgBlur(frag + off * (1.0 + uCA), blur).r;
+  col.g = bgBlur(frag + off,               blur).g;
+  col.b = bgBlur(frag + off * (1.0 - uCA), blur).b;
+
+  col = mix(col, vec3(0.0), clamp(tint, 0.0, 1.0));
+
+  vec3 L = normalize(vec3(-0.45, 0.75, 0.62));
+  vec3 N = normalize(vec3(g * bend * 1.7, 1.0));
+  col += pow(max(dot(N, L), 0.0), 22.0) * 0.5 * bend;
+  col += bend * 0.09;
+
+  vec3 cN = normalize(vec3(cardN * cardBend * 1.7, 1.0));
+  col += pow(max(dot(cN, L), 0.0), 22.0) * 0.42 * cardBend;
+  col += cardBend * 0.07;
+
+  gl_FragColor = vec4(col, smoothstep(1.5, -1.5, d));
+}
+</script>
+
+<script>
+const cv = document.getElementById('gl')
+const errEl = document.getElementById('err')
+function fail(m) { errEl.style.display = 'block'; errEl.textContent = String(m) }
+
+const gl = cv.getContext('webgl', {
+  alpha: true,
+  premultipliedAlpha: false,
+  antialias: false,
+  preserveDrawingBuffer: true,
+})
+if (!gl) fail('WebGL unavailable')
+
+function compile(type, src) {
+  const s = gl.createShader(type)
+  gl.shaderSource(s, src); gl.compileShader(s)
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s))
+  return s
+}
+let prog, buf, tex
+function buildGL() {
+  try {
+    prog = gl.createProgram()
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, document.getElementById('vs').text))
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById('fs').text))
+    gl.linkProgram(prog)
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog))
+    gl.useProgram(prog)
+  } catch (e) { fail('shader: ' + e.message); return }
+
+  buf = gl.createBuffer()
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf)
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW)
+  const aPos = gl.getAttribLocation(prog, 'aPos')
+  gl.enableVertexAttribArray(aPos)
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0)
+  gl.enable(gl.BLEND)
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+
+  tex = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, tex)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+}
+const U = n => gl.getUniformLocation(prog, n)
+
+const S = { refract: 85, ca: 0.35, blur: 0, thick: 40, radius: 14, tint: 0, margin: 0 }
+const CARD_GLASS = { radius: 16, thick: 16, refract: 26, blur: 7, tint: 0.10 }
+const MAX_CARDS = 16
+const CARD_TINT_BOOST = 0.34
+let cardTintLive = CARD_GLASS.tint
+let cardSm
+
+buildGL()
+cv.addEventListener('webglcontextlost', (e) => { e.preventDefault(); haveFrame = false }, false)
+// buildGL() 给的是一张全新的空纹理。主进程只在壁纸本身变了才重发图，所以这里
+// 必须把手上已解码的那张壁纸重新传上去，否则玻璃会一直是纯色直到下次换壁纸。
+cv.addEventListener('webglcontextrestored', () => {
+  buildGL(); needsRedraw = true
+  if (bgImage.complete && bgImage.naturalWidth && gl && tex) {
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bgImage)
+    haveFrame = true
+  }
+}, false)
+
+// --- 工具卡片矩形 -> uCards ---------------------------------------------------
+const contentEl = document.getElementById('content')
+let cardRects = []
+function measureCardRects() {
+  const out = []
+  // 弹出面板排最前：shader 里多张玻璃重叠时取最近的那张，面板盖在卡片上时也一样
+  for (const el of document.querySelectorAll('.menupop.show, .menuchip, .tool-card')) {
+    const r = el.getBoundingClientRect()
+    if (r.width < 1) continue
+    if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) continue
+    out.push({ left: r.left, top: r.top, width: r.width, height: r.height })
+  }
+  cardRects = out
+  needsRedraw = true
+}
+contentEl.addEventListener('scroll', measureCardRects)
+window.addEventListener('resize', measureCardRects)
+
+// --- background snapshot -----------------------------------------------------
+const bgImage = new Image()
+let haveFrame = false
+let needsRedraw = true
+let dragMoveActive = false
+
+window.glass.onBackgroundSnapshot((dataURL) => {
+  bgImage.onload = () => {
+    haveFrame = true
+    needsRedraw = true
+    if (gl && tex) {
+      gl.bindTexture(gl.TEXTURE_2D, tex)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bgImage)
+    }
+  }
+  bgImage.src = dataURL
+})
+window.glass.onDragActive((on) => {
+  dragMoveActive = on
+  if (!on) needsRedraw = true
+})
+
+// --- adaptive ink for window controls (samples background luma) -------------
+;(function autoDarken() {
+  const SW = 160, SH = 90
+  const sc = document.createElement('canvas'); sc.width = SW; sc.height = SH
+  const sctx = sc.getContext('2d', { willReadFrequently: true })
+  const L0 = 0.35
+  const INTERVAL = 200
+  const SMOOTH = 0.15
+
+  const controlsEl = document.querySelector('.controls')
+  const CTL_ON = 0.62, CTL_OFF = 0.50
+  let ctlSm, ctlDark = false
+  const CTL_INK = {
+    light: { ink: 'rgba(255,255,255,0.92)', shadow: 'drop-shadow(0 1px 2px rgba(0,0,0,0.5)) drop-shadow(0 0 3px rgba(0,0,0,0.3))' },
+    dark:  { ink: 'rgba(16,18,24,0.90)',    shadow: 'drop-shadow(0 1px 2px rgba(255,255,255,0.5)) drop-shadow(0 0 3px rgba(255,255,255,0.4))' },
+  }
+  function applyCtlInk(dark) {
+    const c = dark ? CTL_INK.dark : CTL_INK.light
+    controlsEl.classList.toggle('dark-ink', dark)
+    controlsEl.style.setProperty('--ink', c.ink)
+    controlsEl.style.setProperty('--ink-shadow', c.shadow)
+  }
+
+  function avgLuma(d, x0, y0, x1, y1) {
+    x0 = Math.max(0, Math.min(SW - 1, x0 | 0)); x1 = Math.max(x0 + 1, Math.min(SW, x1 | 0))
+    y0 = Math.max(0, Math.min(SH - 1, y0 | 0)); y1 = Math.max(y0 + 1, Math.min(SH, y1 | 0))
+    let sum = 0, n = 0
+    for (let y = y0; y < y1; y++) {
+      let i = (y * SW + x0) * 4
+      for (let x = x0; x < x1; x++, i += 4) {
+        sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; n++
+      }
+    }
+    return n ? (sum / n) / 255 : 0
+  }
+
+  function tick() {
+    try {
+      if (haveFrame && bgImage.complete && bgImage.width) {
+        sctx.drawImage(bgImage, 0, 0, SW, SH)
+        const d = sctx.getImageData(0, 0, SW, SH).data
+        const sf = geo.scaleFactor || 1
+        const scrW = geo.screenSize[0] || SW, scrH = geo.screenSize[1] || SH
+        const winX = geo.winPos[0] || 0, winY = geo.winPos[1] || 0
+
+        {
+          const rc = controlsEl.getBoundingClientRect()
+          if (rc.width > 2 && rc.height > 2) {
+            const L = avgLuma(d,
+              (winX + rc.left   * sf) / scrW * SW,
+              (winY + rc.top    * sf) / scrH * SH,
+              (winX + rc.right  * sf) / scrW * SW,
+              (winY + rc.bottom * sf) / scrH * SH)
+            ctlSm = (ctlSm === undefined) ? L : ctlSm + (L - ctlSm) * SMOOTH
+            const want = ctlDark ? ctlSm > CTL_OFF : ctlSm > CTL_ON
+            if (want !== ctlDark) { ctlDark = want; applyCtlInk(want) }
+          }
+        }
+
+        if (cardRects.length) {
+          const rc = contentEl.getBoundingClientRect()
+          const L = avgLuma(d,
+            (winX + rc.left   * sf) / scrW * SW,
+            (winY + rc.top    * sf) / scrH * SH,
+            (winX + rc.right  * sf) / scrW * SW,
+            (winY + rc.bottom * sf) / scrH * SH)
+          cardSm = (cardSm === undefined) ? L : cardSm + (L - cardSm) * SMOOTH
+          const t = Math.max(0, Math.min(1, (cardSm - L0) / (1 - L0)))
+          cardTintLive = CARD_GLASS.tint + t * CARD_TINT_BOOST
+        } else {
+          cardSm = undefined
+          cardTintLive = CARD_GLASS.tint
+        }
+      }
+    } catch (e) {}
+    setTimeout(tick, INTERVAL)
+  }
+  tick()
+})()
+
+// --- geometry ------------------------------------------------------------
+let geo = { winPos: [0, 0], screenSize: [1920, 1080], scaleFactor: 1 }
+async function pollGeo() {
+  try {
+    const g = await window.glass.geometry()
+    if (g && (g.winPos[0] !== geo.winPos[0] || g.winPos[1] !== geo.winPos[1] ||
+              g.screenSize[0] !== geo.screenSize[0] || g.screenSize[1] !== geo.screenSize[1] ||
+              g.scaleFactor !== geo.scaleFactor)) {
+      needsRedraw = true
+    }
+    if (g) geo = g
+  } catch (e) {}
+  setTimeout(pollGeo, 16)
+}
+pollGeo()
+
+// --- render ----------------------------------------------------------------
+function render() {
+  const dpr = window.devicePixelRatio || 1
+  const w = Math.round(cv.clientWidth * dpr), h = Math.round(cv.clientHeight * dpr)
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; needsRedraw = true }
+
+  if (dragMoveActive && !needsRedraw) { requestAnimationFrame(render); return }
+  needsRedraw = false
+
+  gl.viewport(0, 0, w, h)
+  gl.clearColor(0, 0, 0, 0)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+
+  const m = S.margin * dpr
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex)
+  gl.uniform1i(U('uBg'), 0)
+  gl.uniform2f(U('uRes'), w, h)
+  gl.uniform2f(U('uWinPos'), geo.winPos[0], geo.winPos[1])
+  gl.uniform2f(U('uScreenSize'), geo.screenSize[0], geo.screenSize[1])
+  gl.uniform2f(U('uCenter'), w / 2, h / 2)
+  gl.uniform2f(U('uHalf'), w / 2 - m, h / 2 - m)
+  gl.uniform1f(U('uRadius'), S.radius * dpr)
+  gl.uniform1f(U('uThick'), S.thick * dpr)
+  gl.uniform1f(U('uRefract'), S.refract * dpr)
+  gl.uniform1f(U('uCA'), S.ca)
+  gl.uniform1f(U('uBlur'), S.blur * dpr)
+  gl.uniform1f(U('uTint'), S.tint)
+
+  const cards = cardRects
+  gl.uniform1i(U('uCardCount'), Math.min(cards.length, MAX_CARDS))
+  if (cards.length) {
+    const packed = new Float32Array(MAX_CARDS * 4)
+    for (let i = 0; i < Math.min(cards.length, MAX_CARDS); i++) {
+      const r = cards[i]
+      packed[i * 4 + 0] = (r.left + r.width / 2) * dpr
+      packed[i * 4 + 1] = h - (r.top + r.height / 2) * dpr
+      packed[i * 4 + 2] = (r.width / 2) * dpr
+      packed[i * 4 + 3] = (r.height / 2) * dpr
+    }
+    gl.uniform4fv(U('uCards'), packed)
+    gl.uniform1f(U('uCardRadius'), CARD_GLASS.radius * dpr)
+    gl.uniform1f(U('uCardThick'), CARD_GLASS.thick * dpr)
+    gl.uniform1f(U('uCardRefract'), CARD_GLASS.refract * dpr)
+    gl.uniform1f(U('uCardBlur'), CARD_GLASS.blur * dpr)
+    gl.uniform1f(U('uCardTint'), cardTintLive)
+  }
+
+  gl.drawArrays(gl.TRIANGLES, 0, 3)
+  requestAnimationFrame(render)
+}
+render()
+
+// --- window controls ---------------------------------------------------------
+document.getElementById('btnMin').onclick = () => window.glass.min()
+document.getElementById('btnMax').onclick = () => window.glass.max()
+document.getElementById('btnClose').onclick = () => window.glass.close()
+
+;(function () {
+  const strip = document.querySelector('.drag')
+  strip.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    window.glass.moveDragStart()
+  })
+  strip.addEventListener('dblclick', () => window.glass.max())
+})()
+
+const BASE_RADIUS = S.radius
+window.glass.onMaxState((on) => {
+  document.body.classList.toggle('maximized', on)
+  S.radius = on ? 0 : BASE_RADIUS
+  const mx = document.getElementById('btnMax')
+  if (mx) mx.title = on ? 'Restore' : 'Maximize'
+})
+
+document.querySelectorAll('.rz').forEach((el) => {
+  const edge = Array.from(el.classList).find((c) => c !== 'rz')
+  el.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    window.glass.resizeDragStart(edge)
+  })
+})
+
+// --- 左上角 ☰ 面板（照搬参考项目 settingsChip）---------------------------------
+;(function () {
+  const chip = document.getElementById('menuChip')
+  const pop = document.getElementById('menuPop')
+  let open = false, animating = false
+
+  // 面板玻璃是 shader 画的，动画期间逐帧重量矩形，玻璃才跟得上缩放/位移
+  function follow() {
+    measureCardRects()
+    if (animating) requestAnimationFrame(follow)
+  }
+  function place() {
+    const r = chip.getBoundingClientRect()
+    pop.style.left = r.left + 'px'
+    pop.style.top = (r.bottom + 10) + 'px'
+  }
+  function openPanel() {
+    refreshAutostart()
+    open = true
+    chip.classList.add('on')
+    pop.classList.remove('closing')
+    pop.classList.add('show')
+    place()
+    pop.classList.remove('opening'); void pop.offsetWidth; pop.classList.add('opening')
+    animating = true; follow()
+  }
+  function closePanel() {
+    if (!open) return
+    open = false
+    if (window.__hkCancel) window.__hkCancel()
+    chip.classList.remove('on')
+    pop.classList.remove('opening')
+    pop.classList.add('closing')
+    animating = true; follow()
+  }
+  pop.addEventListener('animationend', (e) => {
+    if (e.animationName === 'popOut' && !open) { pop.classList.remove('show', 'closing'); if (window.__hkShowMenu) window.__hkShowMenu() }
+    else if (e.animationName === 'popIn') pop.classList.remove('opening')
+    animating = false
+    measureCardRects()
+  })
+  chip.addEventListener('click', (e) => { e.stopPropagation(); open ? closePanel() : openPanel() })
+  document.addEventListener('mousedown', (e) => {
+    if (!open) return
+    if (pop.contains(e.target) || chip.contains(e.target)) return
+    closePanel()
+  }, true)
+  window.addEventListener('resize', () => { if (open) place() })
+})()
+
+// 开机启动开关的当前状态（菜单打开时调用）
+async function refreshAutostart() {
+  const el = document.getElementById('mpAutostart')
+  try { el.setAttribute('aria-checked', String(!!(await window.toolbox.getAutostart()))) } catch {}
+}
+
+// --- ☰ → 快捷键设置 -------------------------------------------------------
+;(function () {
+  const pop = document.getElementById('menuPop')
+  const menuView = document.getElementById('mpMenu')
+  const hkView = document.getElementById('mpHotkeysView')
+  const list = document.getElementById('hkList')
+  let recording = null   // { id, btn, msg }
+
+  const KEYS = {
+    Space: 'Space', Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\',
+    Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', ArrowUp: 'Up', ArrowDown: 'Down',
+    ArrowLeft: 'Left', ArrowRight: 'Right', Insert: 'Insert', Delete: 'Delete', Home: 'Home', End: 'End',
+    PageUp: 'PageUp', PageDown: 'PageDown',
+  }
+  // KeyboardEvent → Electron 加速键。返回 { mods, key }；key 为空 = 只按了修饰键
+  function parse(e) {
+    const mods = []
+    if (e.ctrlKey) mods.push('Ctrl')
+    if (e.altKey) mods.push('Alt')
+    if (e.shiftKey) mods.push('Shift')
+    if (e.metaKey) mods.push('Super')
+    const c = e.code
+    let key = ''
+    if (/^Key[A-Z]$/.test(c)) key = c.slice(3)
+    else if (/^Digit\d$/.test(c)) key = c.slice(5)
+    else if (/^F([1-9]|1\d|2[0-4])$/.test(c)) key = c
+    else if (/^Numpad\d$/.test(c)) key = 'num' + c.slice(6)
+    else if (KEYS[c]) key = KEYS[c]
+    return { mods, key }
+  }
+  const show = (a) => (a ? a.replace(/\+/g, ' + ').replace('Super', 'Win') : '未设置')
+
+  function setMsg(msg, text, cls) { msg.textContent = text || ''; msg.className = 'hk-msg ' + (cls || ''); msg.hidden = !text; measureCardRects() }
+
+  function render(tools) {
+    list.textContent = ''
+    for (const t of tools) {
+      const row = document.createElement('div')
+      row.className = 'hk-row'
+      const ic = document.createElement('span'); ic.className = 'ic'; ic.textContent = t.icon || '🧩'
+      const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = t.name
+      const btn = document.createElement('button'); btn.className = 'hk-key'
+      const reset = document.createElement('button'); reset.className = 'hk-reset'; reset.textContent = '恢复默认'
+      reset.title = '默认：' + show(t.defaultHotkey)
+      const msg = document.createElement('div'); msg.className = 'hk-msg'; msg.hidden = true
+      const paint = (hk) => {
+        t.hotkey = hk
+        btn.textContent = show(hk)
+        btn.classList.toggle('none', !hk)
+        reset.classList.toggle('show', hk !== t.defaultHotkey)
+      }
+      paint(t.hotkey)
+      btn.addEventListener('click', (e) => { e.stopPropagation(); startRec(t, btn, msg, paint) })
+      reset.addEventListener('click', async (e) => {
+        e.stopPropagation(); stopRec()
+        const r = await window.toolbox.setHotkey(t.id, null)
+        if (r.ok) { paint(r.hotkey); setMsg(msg, '已恢复默认', 'ok') } else setMsg(msg, r.error, 'err')
+      })
+      row.append(ic, nm, btn, reset, msg)
+      list.appendChild(row)
+    }
+    requestAnimationFrame(measureCardRects)
+  }
+
+  function startRec(t, btn, msg, paint) {
+    if (recording && recording.btn === btn) { stopRec(); return }
+    stopRec()
+    recording = { t, btn, msg, paint }
+    btn.classList.add('rec')
+    btn.textContent = '请按下组合键…'
+    setMsg(msg, '')
+    window.toolbox.pauseHotkeys(true)        // 试键时别触发现有快捷键（比如按 Alt+Q 直接截图）
+    document.addEventListener('keydown', onKey, true)
+    document.addEventListener('keyup', onKeyUp, true)
+  }
+  function stopRec() {
+    if (!recording) return
+    const r = recording; recording = null
+    document.removeEventListener('keydown', onKey, true)
+    document.removeEventListener('keyup', onKeyUp, true)
+    r.btn.classList.remove('rec')
+    r.paint(r.t.hotkey)
+    setMsg(r.msg, '')                       // 取消 / 结束都清掉上次的提示，结果提示在这之后再设
+    window.toolbox.pauseHotkeys(false)
+  }
+  window.__hkCancel = stopRec
+
+  function onKeyUp(e) {
+    if (!recording) return
+    e.preventDefault(); e.stopPropagation()
+    const { mods } = parse(e)
+    recording.btn.textContent = mods.length ? show(mods.join('+')) + ' + …' : '请按下组合键…'
+  }
+  async function onKey(e) {
+    if (!recording) return
+    e.preventDefault(); e.stopPropagation()
+    const r = recording
+    const { mods, key } = parse(e)
+    if (!key) {                                   // 只按着修饰键：先预览
+      if (e.key === 'Escape') return stopRec()
+      r.btn.textContent = mods.length ? show(mods.join('+')) + ' + …' : '请按下组合键…'
+      return
+    }
+    if (!mods.length && e.code === 'Escape') return stopRec()
+    if (!mods.length && (e.code === 'Backspace' || e.code === 'Delete')) {
+      stopRec()
+      const res = await window.toolbox.setHotkey(r.t.id, '')
+      if (res.ok) { r.paint(''); setMsg(r.msg, '已清除，这个工具暂时没有快捷键', 'warn') } else setMsg(r.msg, res.error, 'err')
+      return
+    }
+    const strong = mods.some((m) => m !== 'Shift')
+    if (!strong && !/^F\d+$/.test(key)) {
+      setMsg(r.msg, '要带上 Alt、Ctrl 或 Win（F1–F12 可以单独用）', 'err')
+      return
+    }
+    const accel = [...mods, key].join('+')
+    stopRec()
+    const res = await window.toolbox.setHotkey(r.t.id, accel)
+    if (!res.ok) { setMsg(r.msg, res.error, 'err'); return }
+    r.paint(res.hotkey)
+    // 用户之前拍板过默认不用 Ctrl+字母：全局注册会让浏览器 / 编辑器里同名快捷键失效。允许，但提醒一下
+    if (mods.length === 1 && mods[0] === 'Ctrl' && /^[A-Z]$/.test(key)) setMsg(r.msg, '已生效。注意：Ctrl+' + key + ' 会让浏览器、编辑器里的同名快捷键失效', 'warn')
+    else setMsg(r.msg, '已生效', 'ok')
+  }
+
+  async function showHotkeys() {
+    let tools = []
+    try { tools = await window.toolbox.list() } catch {}
+    menuView.hidden = true
+    hkView.hidden = false
+    pop.classList.add('wide')
+    render(tools.filter((t) => !t.instant))   // 只有截图、选字翻译有快捷键，其它点卡片直接用
+  }
+  function showMenu() {
+    stopRec()
+    hkView.hidden = true
+    menuView.hidden = false
+    pop.classList.remove('wide')
+    requestAnimationFrame(measureCardRects)
+  }
+  window.__hkShowMenu = showMenu
+  document.getElementById('mpHotkeys').addEventListener('click', showHotkeys)
+
+  // ☰ → 开机启动：每次打开菜单重新读注册表（托盘菜单里也能改），点一下立刻切、以主进程回话为准
+  const auto = document.getElementById('mpAutostart')
+  auto.addEventListener('click', async () => {
+    const want = auto.getAttribute('aria-checked') !== 'true'
+    auto.setAttribute('aria-checked', String(want))
+    auto.classList.add('busy')
+    try { auto.setAttribute('aria-checked', String(!!(await window.toolbox.setAutostart(want)))) }
+    catch { auto.setAttribute('aria-checked', String(!want)) }
+    auto.classList.remove('busy')
+  })
+  document.getElementById('hkBack').addEventListener('click', showMenu)
+})()
+
+// --- 工具列表 ------------------------------------------------------------
+const toolGrid = document.getElementById('toolGrid')
+const cardEls = new Map() // id -> element refs
+
+function renderTool(t) {
+  const card = document.createElement('div')
+  card.className = 'tool-card' + (t.on ? ' on' : '')
+  card.dataset.id = t.id
+
+  const top = document.createElement('div')
+  top.className = 'tool-top'
+  const icon = document.createElement('div')
+  icon.className = 'tool-icon'
+  icon.textContent = t.icon || '🧩'
+  // 点卡片：带快捷键的（截图、选字翻译）= 启用 / 停用快捷键；其它（instant）= 马上用：
+  // 开关型点一下开、再点关，颜色 = 在运行；动作型（录屏 / 录动图）执行一次，只闪一下光不留颜色。开没开只看颜色，不写字
+  card.addEventListener('click', () => {
+    const ref = cardEls.get(t.id)
+    if (t.instant && t.kind === 'action') { lightUp(ref); window.toolbox.toggle(t.id); return }
+    // 颜色立刻切过去，不等主进程回话（屏幕翻译这类启动要一两秒）；回话后以回话为准，4 秒没回话就还原
+    setOn(ref, !card.classList.contains('on'))
+    card.classList.add('pending')
+    clearTimeout(ref.pendTimer)
+    ref.pendTimer = setTimeout(() => { card.classList.remove('pending'); setOn(ref, !!ref.data.on) }, 4000)
+    window.toolbox.toggle(t.id)
+  })
+  if (t.kind === 'action') card.classList.add('action')
+  top.appendChild(icon)
+  const shine = document.createElement('span')
+  shine.className = 'tool-shine'
+  card.addEventListener('mousemove', (e) => {
+    const rc = card.getBoundingClientRect()
+    card.style.setProperty('--mx', (e.clientX - rc.left) / rc.width * 100 + '%')
+    card.style.setProperty('--my', (e.clientY - rc.top) / rc.height * 100 + '%')
+  })
+
+  const mid = document.createElement('div')
+  mid.className = 'tool-mid'
+  const name = document.createElement('div')
+  name.className = 'tool-name'
+  name.textContent = t.name
+  const desc = document.createElement('div')
+  desc.className = 'tool-desc'
+  desc.textContent = t.desc || ''
+  mid.appendChild(name)
+  mid.appendChild(desc)
+
+  const bottom = document.createElement('div')
+  bottom.className = 'tool-bottom'
+  const status = document.createElement('div')
+  status.className = 'tool-status'
+  status.textContent = statusText(t)
+  bottom.appendChild(status)
+  const dot = document.createElement('span')
+  dot.className = 'tool-run-dot'
+  bottom.appendChild(dot)
+  card.classList.toggle('running', !!t.running)
+
+  card.appendChild(shine)
+  card.appendChild(top)
+  card.appendChild(mid)
+  card.appendChild(bottom)
+  toolGrid.appendChild(card)
+  cardEls.set(t.id, { card, status, data: t })
+  // 启动时本来就开着的：颜色直接铺满，不放扩散动画
+  if (t.on) {
+    card.classList.add('no-anim')
+    requestAnimationFrame(() => requestAnimationFrame(() => card.classList.remove('no-anim')))
+  }
+}
+
+// 底部只放快捷键；工具自己报的状态（快捷键被占用、出错等）优先显示
+function statusText(t) {
+  return t.status || t.hotkey || ''
+}
+
+function applyState(id, patch) {
+  const ref = cardEls.get(id)
+  if (!ref) return
+  Object.assign(ref.data, patch)
+  clearTimeout(ref.pendTimer)
+  ref.card.classList.remove('pending')
+  setOn(ref, !!ref.data.on)   // 点击时已经切过的，这里状态一致就什么都不做
+  ref.card.classList.toggle('running', !!ref.data.running)
+  ref.status.textContent = statusText(ref.data)
+}
+
+// 卡片显示成开 / 关：颜色交叉渐变（CSS），开的时候顺带点亮动画
+function setOn(ref, on) {
+  const card = ref.card
+  if (card.classList.contains('on') === on) return
+  card.classList.toggle('on', on)
+  if (on) lightUp(ref)
+}
+
+// 点亮：卡片轻弹一下 + 一道斜光扫过 + 图标弹一下
+function lightUp(ref) {
+  const card = ref.card
+  card.classList.remove('lit'); void card.offsetWidth
+  card.classList.add('lit')
+  clearTimeout(ref.litTimer)
+  ref.litTimer = setTimeout(() => card.classList.remove('lit'), 1000)
+  const el = document.createElement('span')
+  el.className = 'tool-sheen'
+  card.insertBefore(el, card.children[1] || null)   // 压在文字下面
+  el.addEventListener('animationend', () => el.remove())
+}
+
+async function bootToolList() {
+  let list = []
+  try { list = await window.toolbox.list() } catch (e) {}
+  toolGrid.textContent = ''
+  cardEls.clear()
+  if (!list.length) {
+    const hint = document.createElement('div')
+    hint.className = 'empty-hint'
+    hint.textContent = '暂无已安装的工具'
+    toolGrid.appendChild(hint)
+  } else {
+    for (const t of list) renderTool(t)
+  }
+  requestAnimationFrame(() => requestAnimationFrame(measureCardRects))
+}
+window.toolbox.onState((payload) => applyState(payload.id, payload))
+
+// 卡片悬停突起 / 按下是 CSS transform 过渡，玻璃（shader）只认量过的矩形：过渡期间逐帧重量，玻璃跟着一起浮
+;(() => {
+  let until = 0, running = false
+  const tick = () => {
+    measureCardRects()
+    if (performance.now() < until) requestAnimationFrame(tick); else running = false
+  }
+  const followCards = (ms) => {
+    until = Math.max(until, performance.now() + ms)
+    if (!running) { running = true; requestAnimationFrame(tick) }
+  }
+  const isCardMove = (e) => (e.propertyName === 'transform' || e.propertyName === 'scale') && e.target.classList.contains('tool-card')
+  toolGrid.addEventListener('transitionrun', (e) => { if (isCardMove(e)) followCards(450) })
+  toolGrid.addEventListener('transitionend', (e) => { if (isCardMove(e)) measureCardRects() })
+  // 点亮时的 litPop 是 animation（改 scale），同样要跟
+  toolGrid.addEventListener('animationstart', (e) => { if (e.animationName === 'litPop') followCards(650) })
+})()
+bootToolList()
+
+// --- 长按拖动排序 ----------------------------------------------------------
+// 按住卡片 450ms 不动 → 进入拖动：卡片跟手，越过别的卡片时在 DOM 里挪位置，
+// 其它卡片用 FLIP 动画滑到新位置；松手后把新顺序交给主进程存进 settings.toolOrder。
+// 按住期间移动超过 6px 视为不是长按（放弃）。拖过之后的那次 click 吞掉，免得触发动作型工具。
+;(() => {
+  const HOLD_MS = 450, SLOP = 6, EDGE = 48
+  let press = null   // { card, id, x, y, timer }
+  let drag = null    // { card, grabX, grabY, x, y, raf }
+  let swallowClick = false
+
+  const cards = () => Array.from(toolGrid.querySelectorAll('.tool-card'))
+
+  toolGrid.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || drag) return
+    const card = e.target.closest('.tool-card')
+    if (!card) return
+    press = { card, pid: e.pointerId, x: e.clientX, y: e.clientY }
+    card.classList.add('pressing')
+    press.timer = setTimeout(() => beginDrag(e.pointerId), HOLD_MS)
+  })
+
+  function cancelPress() {
+    if (!press) return
+    clearTimeout(press.timer)
+    press.card.classList.remove('pressing')
+    press = null
+  }
+
+  function beginDrag(pid) {
+    const { card, x, y } = press
+    card.classList.remove('pressing')
+    press = null
+    // 用 offsetLeft/Top（不含 transform）当布局位置，抓取点相对它算
+    drag = { card, grabX: x - card.offsetLeft, grabY: y - card.offsetTop + contentEl.scrollTop, x, y }
+    try { card.setPointerCapture(pid) } catch {}
+    card.classList.add('dragging')
+    toolGrid.classList.add('sorting')
+    follow()
+    drag.raf = requestAnimationFrame(tick)
+  }
+
+  // 让拖着的卡片中心停在指针下（布局位置可能因为 DOM 重排变了，所以每次重算）
+  function follow() {
+    const { card, grabX, grabY, x, y } = drag
+    const dx = x - grabX - card.offsetLeft
+    const dy = y + contentEl.scrollTop - grabY - card.offsetTop
+    card.style.transform = `translate(${dx}px, ${dy}px) scale(1.06)`
+  }
+
+  // 每帧：贴边自动滚动 + 刷新 shader 里的卡片玻璃位置（拖动和让位动画都要跟上）
+  function tick() {
+    if (!drag) return
+    const r = contentEl.getBoundingClientRect()
+    let v = 0
+    if (drag.y < r.top + EDGE) v = -Math.ceil((r.top + EDGE - drag.y) / 4)
+    else if (drag.y > r.bottom - EDGE) v = Math.ceil((drag.y - (r.bottom - EDGE)) / 4)
+    if (v) { contentEl.scrollTop += v; reorderAt(); follow() }
+    measureCardRects()
+    drag.raf = requestAnimationFrame(tick)
+  }
+
+  // 指针落在哪张卡片的布局格子里，就把拖着的卡片挪到那个位置
+  function reorderAt() {
+    const { card } = drag
+    const gx = drag.x - toolGrid.getBoundingClientRect().left
+    const gy = drag.y - toolGrid.getBoundingClientRect().top
+    const list = cards()
+    const target = list.find((c) => c !== card &&
+      gx >= c.offsetLeft && gx < c.offsetLeft + c.offsetWidth &&
+      gy >= c.offsetTop && gy < c.offsetTop + c.offsetHeight)
+    if (!target) return
+    const from = list.indexOf(card), to = list.indexOf(target)
+    // FLIP：记下旧位置 → 挪 DOM → 反向位移 → 下一帧放开过渡
+    const before = new Map(list.map((c) => [c, { l: c.offsetLeft, t: c.offsetTop }]))
+    toolGrid.insertBefore(card, from < to ? target.nextSibling : target)
+    for (const c of list) {
+      if (c === card) continue
+      const b = before.get(c)
+      const dx = b.l - c.offsetLeft, dy = b.t - c.offsetTop
+      if (!dx && !dy) continue
+      c.style.transition = 'none'
+      c.style.transform = `translate(${dx}px, ${dy}px)`
+      c.getBoundingClientRect()
+      c.style.transition = 'transform .22s cubic-bezier(.2,.8,.3,1)'
+      c.style.transform = ''
+      c.addEventListener('transitionend', () => { c.style.transition = '' }, { once: true })
+    }
+  }
+
+  window.addEventListener('pointermove', (e) => {
+    if (press && e.pointerId === press.pid) {
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > SLOP) cancelPress()
+      return
+    }
+    if (!drag) return
+    drag.x = e.clientX; drag.y = e.clientY
+    reorderAt()
+    follow()
+  })
+
+  function endDrag() {
+    if (!drag) return
+    const { card } = drag
+    cancelAnimationFrame(drag.raf)
+    drag = null
+    swallowClick = true
+    setTimeout(() => { swallowClick = false }, 0)
+    // 落回格子：从当前跟手位置过渡到 0
+    card.classList.remove('dragging')
+    card.style.transition = 'transform .22s cubic-bezier(.2,.8,.3,1)'
+    card.style.transform = ''
+    card.addEventListener('transitionend', () => { card.style.transition = ''; measureCardRects() }, { once: true })
+    toolGrid.classList.remove('sorting')
+    // 落位动画期间继续刷 shader 玻璃
+    const t0 = performance.now()
+    const settle = () => { measureCardRects(); if (performance.now() - t0 < 300) requestAnimationFrame(settle) }
+    requestAnimationFrame(settle)
+    const order = cards().map((c) => c.dataset.id)
+    try { window.toolbox.setOrder(order) } catch {}
+  }
+
+  window.addEventListener('pointerup', () => { cancelPress(); endDrag() })
+  window.addEventListener('pointercancel', () => { cancelPress(); endDrag() })
+  window.addEventListener('blur', () => { cancelPress(); endDrag() })
+  // 拖完松手时浏览器还会补一个 click，捕获阶段吞掉
+  toolGrid.addEventListener('click', (e) => {
+    if (swallowClick) { e.stopPropagation(); e.preventDefault(); swallowClick = false }
+  }, true)
+})()
+
+</script>
+</body>
+</html>

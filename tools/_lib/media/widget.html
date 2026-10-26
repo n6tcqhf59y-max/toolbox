@@ -1,0 +1,340 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; overflow: hidden; background: transparent; user-select: none; }
+  body { font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #f4f7fc; }
+  /* 和右下角提示（toast）同一套深色玻璃 */
+  .card {
+    margin: 8px; border-radius: 18px; padding: 12px 14px 10px;
+    background: rgba(22,26,36,0.86); backdrop-filter: blur(18px);
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,0.22), inset 0 -2px 4px rgba(0,0,0,0.25),
+      inset 0 0 0 1px rgba(255,255,255,0.10), 0 6px 18px rgba(0,0,0,0.28);
+    animation: in .34s cubic-bezier(.3,1.25,.5,1) both;
+  }
+  body.leave .card { animation: out .18s cubic-bezier(.4,0,1,1) both; }
+  @keyframes in { from { opacity: 0; transform: translateY(-10px) scale(.97); } to { opacity: 1; transform: none; } }
+  @keyframes out { to { opacity: 0; transform: translateY(-8px) scale(.97); } }
+
+  .head { display: flex; align-items: center; gap: 8px; cursor: grab; margin: -2px -4px 8px; padding: 2px 4px; }
+  .head:active { cursor: grabbing; }
+  .head .ic { font-size: 17px; }
+  .head .name { font-size: 13.5px; font-weight: 700; letter-spacing: .3px; flex: 1; }
+  .iconbtn {
+    width: 26px; height: 26px; border: 0; border-radius: 8px; background: transparent; cursor: pointer;
+    color: rgba(255,255,255,0.6); font-size: 13px; display: grid; place-items: center;
+  }
+  .iconbtn:hover { background: rgba(255,255,255,0.12); color: #fff; }
+
+  .page { border-radius: 12px; padding: 8px 10px; background: rgba(255,255,255,0.06); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.06); }
+  .page .t { font-size: 13px; font-weight: 600; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
+  .page .h { margin-top: 3px; font-size: 11.5px; color: rgba(255,255,255,0.5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .page.empty .t { font-weight: 500; color: rgba(255,255,255,0.7); }
+
+  .body { margin-top: 10px; }
+  .msg { font-size: 12.5px; line-height: 1.5; color: rgba(255,255,255,0.78); }
+  .msg.warn { color: #ffcf8a; }
+  .msg.ok { color: #8ef0b0; font-weight: 600; }
+  .sub { font-size: 11.5px; color: rgba(255,255,255,0.5); margin-top: 2px; word-break: break-all; }
+  .row { display: flex; align-items: center; gap: 8px; margin-top: 9px; flex-wrap: wrap; }
+  .spin { width: 13px; height: 13px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.18); border-top-color: #8cc4ff; animation: spin .8s linear infinite; flex: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    height: 26px; padding: 0 10px; border: 0; border-radius: 999px; cursor: pointer;
+    font: 600 12px "Segoe UI", "Microsoft YaHei UI", sans-serif; color: rgba(255,255,255,0.8);
+    background: rgba(255,255,255,0.08); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.10);
+    transition: background .14s ease, color .14s ease;
+  }
+  .chip:hover { background: rgba(255,255,255,0.16); color: #fff; }
+  .chip.on { background: rgba(80,150,255,0.5); color: #fff; box-shadow: inset 0 0 0 1px rgba(150,200,255,0.6); }
+
+  .btn {
+    height: 32px; padding: 0 14px; border: 0; border-radius: 10px; cursor: pointer;
+    font: 600 12.5px "Segoe UI", "Microsoft YaHei UI", sans-serif; color: #f4f7fc;
+    background: rgba(255,255,255,0.10); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12);
+    transition: background .14s ease, transform .12s ease;
+  }
+  .btn:hover { background: rgba(255,255,255,0.18); }
+  .btn:active { transform: scale(.96); }
+  .btn.primary { background: rgba(70,140,255,0.72); box-shadow: inset 0 1px 0 rgba(255,255,255,0.25); }
+  .btn.primary:hover { background: rgba(95,160,255,0.88); }
+  .btn.rec { background: rgba(235,70,80,0.75); box-shadow: inset 0 1px 0 rgba(255,255,255,0.25); }
+  .btn.rec:hover { background: rgba(245,90,100,0.9); }
+  .btn.grow { flex: 1; }
+  .link { border: 0; background: none; padding: 0; cursor: pointer; font: 12px "Segoe UI", "Microsoft YaHei UI", sans-serif; color: rgba(150,200,255,0.9); }
+  .link:hover { color: #cfe6ff; text-decoration: underline; }
+
+  .bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,0.10); overflow: hidden; margin-top: 8px; }
+  .bar > i { display: block; height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, #4f9dff, #48d5c4); transition: width .2s ease; }
+  .bar.indef > i { width: 35%; animation: indef 1.1s ease-in-out infinite; }
+  @keyframes indef { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+  .prog { display: flex; justify-content: space-between; font-size: 11.5px; color: rgba(255,255,255,0.6); margin-top: 5px; }
+
+  .recline { display: flex; align-items: center; gap: 10px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #ff4d5a; box-shadow: 0 0 10px rgba(255,77,90,0.9); animation: blink 1.2s ease-in-out infinite; }
+  @keyframes blink { 50% { opacity: .35; } }
+  .time { font: 600 20px "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+  canvas.lv { flex: 1; height: 26px; width: 100%; }
+
+  .foot { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 11.5px; color: rgba(255,255,255,0.55); position: relative; }
+  .foot .dir { border: 0; background: none; color: rgba(255,255,255,0.85); font: 600 11.5px "Segoe UI", "Microsoft YaHei UI", sans-serif; cursor: pointer; padding: 2px 6px; border-radius: 6px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .foot .dir:hover { background: rgba(255,255,255,0.10); }
+  .menu { position: absolute; left: 40px; bottom: 26px; z-index: 5; min-width: 150px; padding: 4px; border-radius: 10px; background: rgba(36,42,56,0.97); box-shadow: 0 8px 22px rgba(0,0,0,0.4), inset 0 0 0 1px rgba(255,255,255,0.12); display: none; }
+  .menu.show { display: block; }
+  .menu button { display: block; width: 100%; text-align: left; border: 0; background: none; color: #eef3fb; padding: 7px 10px; border-radius: 7px; font: 12.5px "Segoe UI", "Microsoft YaHei UI", sans-serif; cursor: pointer; }
+  .menu button:hover { background: rgba(110,170,255,0.3); }
+  .steps { margin: 6px 0 0; padding-left: 18px; font-size: 12px; line-height: 1.55; color: rgba(255,255,255,0.8); }
+  .steps b { color: #fff; }
+  .path { margin-top: 6px; padding: 5px 8px; border-radius: 7px; background: rgba(0,0,0,0.25); font: 11px Consolas, monospace; color: rgba(255,255,255,0.7); word-break: break-all; user-select: text; }
+</style>
+</head>
+<body>
+<div class="card" id="card">
+  <div class="head" id="head">
+    <span class="ic" id="ic"></span><span class="name" id="name"></span>
+    <button class="iconbtn" id="refresh" title="重新获取">⟳</button>
+    <button class="iconbtn" id="close" title="关闭">✕</button>
+  </div>
+  <div class="page" id="page"><div class="t" id="pt"></div><div class="h" id="ph"></div></div>
+  <div class="body" id="body"></div>
+  <div class="foot">
+    <span>保存到 <button class="dir" id="dir"></button></span>
+    <button class="link" id="openDir">打开文件夹</button>
+    <div class="menu" id="menu">
+      <button data-a="dir-desktop">桌面</button>
+      <button data-a="dir-choose">选择文件夹…</button>
+    </div>
+  </div>
+</div>
+<script>
+const MODE = new URLSearchParams(location.search).get('mode') === 'audio' ? 'audio' : 'video'
+const V = MODE === 'video'
+const $ = (id) => document.getElementById(id)
+$('ic').textContent = V ? '🎞️' : '🎧'
+$('name').textContent = V ? '视频获取' : '音频获取'
+const act = (t, v) => window.mg.act(t, v)
+
+let S = null
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+const fmtDur = (s) => { s = Math.round(s || 0); if (!s) return ''; const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0') }
+const fmtRec = (s) => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0')
+const recLabel = V ? '录制视频' : '录制声音'
+const recHint = V ? '框出网页里的视频画面，边播边录（带声音）' : '直接录电脑正在播放的声音，存成 mp3'
+const WHAT = V ? '视频' : '音频'
+const mb = (n) => (n / 1048576).toFixed(n < 10 * 1048576 ? 1 : 0) + ' MB'
+const recLink = `<div class="row" style="justify-content:flex-end"><button class="link" data-a="record">都不行？改为${recLabel}</button></div>`
+const recRow = `<div class="row"><button class="btn rec grow" data-a="record">${recLabel}</button></div>`
+
+// 页面缓存（浏览器助手）那一块：yt-dlp 下不了时显示
+const autoLink = () => `<button class="link" data-a="auto-toggle" title="直接下载不了时，自动快进把缓存补全并保存">自动获取缓存：${S.autoCache ? '开' : '关'}</button>`
+const covOf = (k, v) => { const dur = k.dur || (v && v.dur) || 0; return { dur, pct: dur ? Math.min(100, k.cov / dur * 100) : 0 } }
+function cacheBar(k, v) {
+  const { dur, pct } = covOf(k, v)
+  return `<div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div>
+    <div class="prog"><span>${fmtDur(k.cov) || '0:00'}${dur ? ' / ' + fmtDur(dur) : ''} · ${mb(k.bytes)}${k.full ? ' · 已到上限' : ''}</span><span>${dur ? pct.toFixed(0) + '%' : ''}</span></div>`
+}
+function cacheHtml() {
+  const c = S.cache
+  if (!c) return recRow
+  const br = c.browser || '浏览器'
+  switch (c.ext) {
+    case 'firefox': return `<div class="sub">Firefox 还不支持读页面缓存，只能录制：${recHint}</div>` + recRow
+    case 'none': return `<div class="sub">${esc(br)} 里还没装「浏览器助手」。装一次，就能把网页正在播放的${WHAT}缓存直接存下来，不用录屏。</div>
+      <div class="row"><button class="btn primary grow" data-a="install-ext">一键给 ${esc(br)} 装上浏览器助手</button></div>` + recLink
+    case 'offline': return `<div class="sub">${esc(br)} 里装了助手但没连上：到扩展页确认它是开着的，再按 F5 刷新这个页面。</div>
+      <div class="row"><button class="btn" data-a="install-ext">打开扩展页</button></div>` + recLink
+    case 'nopage': return `<div class="sub">助手还没连上这个页面，按 F5 刷新一下。</div>` + recLink
+  }
+  const k = c.cache, v = c.video
+  const err = S.phase === 'cache' && S.error ? `<div class="msg warn">${esc(S.error)}</div>` : ''
+  if (v && v.drm) return `<div class="msg warn">${WHAT}有 DRM 加密，缓存也是加密的，只能录制。</div>` + recRow
+  if (k && !k.noinit) {
+    const { dur, pct } = covOf(k, v)
+    const full = dur && pct >= 99
+    if (full) return err + `<div class="msg ok">✓ 页面缓存完整</div>` + cacheBar(k, v) + `
+      <div class="row"><button class="btn primary grow" data-a="save-cache">保存缓存</button></div>
+      <div class="row" style="justify-content:space-between">${autoLink()}<button class="link" data-a="record">改为${recLabel}</button></div>`
+    return err + `<div class="msg">页面缓存</div>` + cacheBar(k, v) + `
+      <div class="sub">${dur ? '「获取完整缓存」会静音快进把没缓存的部分播一遍，补全后自动保存。' : '这是直播，只能存已经缓存到的部分。'}</div>
+      <div class="row">${dur ? '<button class="btn primary grow" data-a="fill">获取完整缓存</button>' : ''}<button class="btn ${dur ? '' : 'primary grow'}" data-a="save-cache">只存已缓存部分</button></div>
+      <div class="row" style="justify-content:space-between">${autoLink()}<button class="link" data-a="record">改为${recLabel}</button></div>`
+  }
+  if (v && v.src) return err + `<div class="sub">页面直接播放的是一个${v.tag === 'audio' ? '音频' : '视频'}文件，可以带上登录信息直接下载。</div>
+    <div class="row"><button class="btn primary grow" data-a="direct-dl">下载这个文件</button></div>` + recLink
+  if ((k && k.noinit) || c.late) return err + `<div class="sub">助手是在页面打开之后才装上的：按 F5 刷新页面，就能开始缓存。</div>` + recLink
+  if (v) return err + `<div class="sub">${WHAT}还没开始播放。「获取完整缓存」会自动静音快进播一遍，补全后自动保存。</div>
+    <div class="row"><button class="btn primary grow" data-a="fill">获取完整缓存</button></div>
+    <div class="row" style="justify-content:space-between">${autoLink()}<button class="link" data-a="record">改为${recLabel}</button></div>`
+  return err + `<div class="sub">这个页面里没看到${WHAT}播放器。</div>` + recLink
+}
+
+function qualityChips(info) {
+  if (!V) {
+    return `<div class="chips">${['mp3', 'm4a'].map((f) => `<button class="chip ${S.audioFormat === f ? 'on' : ''}" data-a="audio-format" data-v="${f}">${f.toUpperCase()}</button>`).join('')}</div>`
+  }
+  const hs = (info.heights || []).filter((h) => h >= 240).slice(0, 5)
+  const opts = [[0, '最高']].concat(hs.map((h) => [h, h + 'p']))
+  const cur = opts.some(([v]) => v === S.quality) ? S.quality : 0
+  return `<div class="chips">${opts.map(([v, l]) => `<button class="chip ${cur === v ? 'on' : ''}" data-a="quality" data-v="${v}">${l}</button>`).join('')}</div>`
+}
+
+function bodyHtml() {
+  const p = S.page
+  switch (S.phase) {
+    case 'nopage': return `<div class="msg">切到浏览器里放${V ? '视频' : '音频'}的那个网页，这里会自动识别。</div>`
+    case 'notweb': return `<div class="msg">这个页面不是普通网页（新标签页 / 设置页）。</div>
+      <div class="row"><button class="btn rec" data-a="record">${recLabel}</button></div>`
+    case 'setup': return `<div class="msg">第一次使用，正在下载组件 yt-dlp（约 18MB）…</div>
+      <div class="bar"><i style="width:${(S.setupPct || 0).toFixed(1)}%"></i></div>
+      <div class="prog"><span></span><span>${(S.setupPct || 0).toFixed(0)}%</span></div>`
+    case 'probing': return `<div class="row" style="margin-top:0"><span class="spin"></span><span class="msg">正在找这个页面里的${V ? '视频' : '音频'}…</span></div>`
+    case 'found': {
+      const i = S.info
+      const meta = [fmtDur(i.duration), V && i.heights[0] ? '最高 ' + i.heights[0] + 'p' : '', i.extractor].filter(Boolean).join(' · ')
+      return `<div class="msg ok">✓ 找到${V ? '视频' : '音频'}</div>
+        <div class="sub">${esc(meta)}</div>
+        <div class="row">${qualityChips(i)}</div>
+        <div class="row"><button class="btn primary grow" data-a="download">下载${V ? '视频' : '音频'}</button></div>
+        <div class="row" style="justify-content:flex-end"><button class="link" data-a="use-cache">下载不了？改存页面缓存</button></div>`
+    }
+    case 'cache': return cacheHtml() + (S.info ? `<div class="row"><button class="link" data-a="back">← 返回直接下载</button></div>` : '')
+    case 'autowait': return `<div class="msg warn">${esc(S.error || '直接下载不了')}</div>
+      <div class="row" style="margin-top:6px"><span class="spin"></span><span class="msg"><b>${S.countdown}</b> 秒后${S.cache && S.cache.video && S.cache.video.src && !S.cache.cache ? '自动下载页面里正在放的视频文件' : '自动获取页面缓存（会静音快进播放一遍）'}</span></div>
+      <div class="row"><button class="btn primary grow" data-a="fill">立即开始</button><button class="btn" data-a="cancel">取消</button></div>`
+    case 'filling': {
+      const c = S.cache, k = c && c.cache, v = c && c.video
+      return `<div class="row" style="margin-top:0"><span class="spin"></span><span class="msg">正在快进获取缓存，补全后自动保存…</span></div>
+        ${k ? cacheBar(k, v) : '<div class="bar indef"><i></i></div><div class="prog"><span>等播放器开始缓存…</span><span></span></div>'}
+        <div class="sub">视频会静音快进播放，别关这个网页。</div>
+        <div class="row">${k ? '<button class="btn primary grow" data-a="save-cache">现在就保存</button>' : ''}<button class="btn ${k ? '' : 'grow'}" data-a="cancel">取消</button></div>`
+    }
+    case 'live': return `<div class="msg warn">这是直播，没法直接下载。</div>` + cacheHtml()
+    case 'notfound': return `<div class="msg warn">${esc(S.error || '这个页面没找到能直接下载的' + WHAT)}</div>` + cacheHtml()
+    case 'ext-installing': {
+      const br = (S.cache && S.cache.browser) || '浏览器'
+      return `<div class="msg">正在给浏览器装助手（只要一次）</div>
+      ${S.extWaitPage ? `<div class="sub" style="margin-top:6px">没能自动打开 ${esc(br)} 的扩展页，这一步要你来：<br>在 ${esc(br)} 地址栏按 <b>Ctrl+L</b>、<b>Ctrl+V</b>、<b>回车</b>（地址已复制）</div>
+        <div class="path">${esc(S.extUrl)}</div>` : ''}
+      <div class="row"><span class="spin"></span><span class="msg">${esc(S.extStep || '')}</span></div>
+      ${S.extWaitPage ? '' : '<div class="sub">工具箱在替你点扩展页上的按钮，几秒就好，这期间别关浏览器。装好会自动切回视频页刷新。</div>'}
+      <div class="row" style="justify-content:space-between">${S.extWaitPage ? '<button class="link" data-a="copy-url">再复制一次地址</button>' : '<span></span>'}<button class="link" data-a="install-manual">改为手动安装</button></div>`
+    }
+    case 'ext-setup': return `<div class="msg ${S.extError ? 'warn' : ''}">${S.extError ? esc(S.extError) : '安装浏览器助手（只要一次）'}</div>
+      <ol class="steps">
+        <li>在浏览器地址栏打开 <b>${esc(S.extUrl || 'edge://extensions/')}</b>（<button class="link" data-a="copy-url">复制地址</button>）</li>
+        <li>打开<b>「开发人员模式」</b></li>
+        <li>点<b>「加载解压缩的扩展」</b>，在选文件夹窗口的地址栏 <b>Ctrl+V</b> 粘贴下面的路径（<button class="link" data-a="copy-dir">复制路径</button>）回车，再点「选择文件夹」</li>
+        <li>回到${WHAT}页面按 <b>F5</b> 刷新</li>
+      </ol>
+      <div class="path">${esc(S.extDir)}</div>
+      <div class="row"><span class="spin"></span><span class="msg">等助手连上…</span></div>
+      <div class="row"><button class="btn" data-a="install-ext">再试自动安装</button><button class="btn" data-a="open-ext-dir">打开文件夹</button><span style="flex:1"></span><button class="link" data-a="ext-back">返回</button></div>`
+    case 'dumping': {
+      const g = S.progress || {}
+      return `<div class="msg">正在从页面取出缓存…</div><div class="sub">${esc(S.jobTitle || '')}</div>
+        <div class="bar ${g.total ? '' : 'indef'}"><i style="width:${g.total ? (g.pct || 0).toFixed(1) + '%' : ''}"></i></div>
+        <div class="prog"><span>${g.total ? mb(g.got) + ' / ' + mb(g.total) : ''}</span><span>${g.total ? (g.pct || 0).toFixed(0) + '%' : ''}</span></div>
+        <div class="row"><button class="btn grow" data-a="cancel">取消</button></div>`
+    }
+    case 'muxing': return `<div class="row" style="margin-top:0"><span class="spin"></span><span class="msg">正在拼成${V ? '视频' : '音频'}文件…</span></div><div class="sub">${esc(S.jobTitle || '')}</div>`
+    case 'downloading': {
+      const g = S.progress || {}
+      const pct = g.pct || 0
+      const label = g.part === '合并' ? '正在合并画面和声音…' : g.part === '转码' ? '正在转码…' : `正在下载${g.part || ''}`
+      const indef = g.part === '合并' || g.part === '转码' || !pct
+      return `<div class="msg">${esc(label)}</div><div class="sub">${esc(S.jobTitle || '')}</div>
+        <div class="bar ${indef ? 'indef' : ''}"><i style="width:${indef ? '' : pct.toFixed(1) + '%'}"></i></div>
+        <div class="prog"><span>${esc([g.speed, g.eta && '剩余 ' + g.eta].filter(Boolean).join(' · '))}</span><span>${indef ? '' : pct.toFixed(1) + '%'}</span></div>
+        <div class="row"><button class="btn grow" data-a="cancel">取消</button></div>`
+    }
+    case 'picking': return `<div class="msg">在屏幕上框出要录的视频画面…</div>`
+    case 'saving': return `<div class="row" style="margin-top:0"><span class="spin"></span><span class="msg">正在准备…</span></div>`
+    case 'recording': return `<div class="recline"><span class="dot"></span><span class="time" id="rt">${fmtRec(S.recSecs || 0)}</span>
+        ${V ? '<span class="msg">录制中，播完点停止</span>' : '<canvas class="lv" id="lv" width="400" height="52"></canvas>'}</div>
+        <div class="sub">${esc(S.jobTitle || '')}</div>
+        <div class="row"><button class="btn rec grow" data-a="stop">停止并保存</button></div>`
+    case 'done': return `<div class="msg ok">✓ 已保存</div><div class="sub">${esc(S.fileName)}</div>
+      <div class="row"><button class="btn primary" data-a="open-file">打开</button><button class="btn" data-a="open-folder">打开文件夹</button><span style="flex:1"></span><button class="link" data-a="back">继续</button></div>`
+    case 'failed': return `<div class="msg warn">${esc(S.error || '失败了')}</div>
+      <div class="row"><button class="btn" data-a="retry">重新获取</button></div>` + cacheHtml()
+  }
+  return ''
+}
+
+let lastBody = ''
+function render() {
+  const p = S.page
+  $('page').classList.toggle('empty', !p)
+  $('pt').textContent = p ? (p.title || '（无标题）') : '还没看到浏览器页面'
+  $('ph').textContent = p ? [p.host || (p.pending ? '读取地址中…' : p.url), p.browser].filter(Boolean).join(' · ') : '支持 Edge / Chrome / Firefox 等'
+  $('dir').textContent = S.saveDirLabel + ' ▾'
+  $('dir').title = S.saveDirFull
+  $('refresh').style.visibility = ['downloading', 'recording', 'picking', 'saving', 'dumping', 'muxing', 'filling', 'ext-installing'].includes(S.phase) ? 'hidden' : ''
+  // 录制中每半秒推一次状态：只改时间，不重建（不然声音波形的 canvas 会闪）
+  if (S.phase === 'recording' && $('rt')) { $('rt').textContent = fmtRec(S.recSecs || 0); return fit() }
+  const html = bodyHtml()
+  if (html !== lastBody) { $('body').innerHTML = html; lastBody = html }
+  fit()
+}
+function fit() { requestAnimationFrame(() => act('size', $('card').offsetHeight + 16)) }
+
+window.mg.onState((s) => { S = s; render() })
+window.mg.onLeave(() => document.body.classList.add('leave'))
+
+// 录声音时的电平：一汪往上涌的颜色
+let lvl = 0, shown = 0
+window.mg.onLevel((v) => { lvl = Math.max(lvl * 0.6, v) })
+;(function draw() {
+  const c = $('lv')
+  if (c) {
+    shown += (lvl - shown) * 0.25; lvl *= 0.92
+    const g = c.getContext('2d'), w = c.width, h = c.height, t = performance.now() / 1000
+    g.clearRect(0, 0, w, h)
+    const amp = Math.min(1, Math.sqrt(shown) * 1.3)
+    const grad = g.createLinearGradient(0, 0, w, 0)
+    grad.addColorStop(0, 'rgba(79,157,255,0.85)'); grad.addColorStop(1, 'rgba(72,213,196,0.85)')
+    g.fillStyle = grad
+    g.beginPath(); g.moveTo(0, h)
+    for (let x = 0; x <= w; x += 4) {
+      const k = x / w
+      const y = h - 3 - amp * (h - 6) * (0.55 + 0.25 * Math.sin(k * 9 + t * 5) + 0.2 * Math.sin(k * 23 - t * 7)) * Math.sin(Math.PI * k) ** 0.6
+      g.lineTo(x, y)
+    }
+    g.lineTo(w, h); g.closePath(); g.fill()
+  }
+  requestAnimationFrame(draw)
+})()
+
+// 按下就触发（不等 click）：进度 / 缓存量会让 body 每秒重建，按下和松开之间按钮被换掉 click 就丢了
+document.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return
+  const b = e.target.closest('[data-a]')
+  const menu = $('menu')
+  if (!e.target.closest('#dir') && !e.target.closest('#menu')) menu.classList.remove('show')
+  if (!b) return
+  const a = b.dataset.a
+  if (a === 'dir-desktop' || a === 'dir-choose') menu.classList.remove('show')
+  act(a, b.dataset.v)
+})
+$('dir').addEventListener('click', () => $('menu').classList.toggle('show'))
+$('openDir').addEventListener('click', () => act('open-folder'))
+$('close').addEventListener('click', () => act('close'))
+$('refresh').addEventListener('click', () => act('retry'))
+
+// 拖标题栏挪窗口（主进程跟鼠标挪；不可聚焦的透明窗口用 -webkit-app-region 拖不稳）
+const head = $('head')
+head.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || e.target.closest('button')) return
+  head.setPointerCapture(e.pointerId)
+  act('drag', true)
+})
+const endDrag = () => act('drag', false)
+head.addEventListener('pointerup', endDrag)
+head.addEventListener('lostpointercapture', endDrag)
+</script>
+</body>
+</html>

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  #root { position: fixed; inset: 0; transition: opacity .08s linear; }
+  #root.hold { opacity: 0; }
+  .b {
+    position: absolute; box-sizing: border-box;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    white-space: normal; word-break: break-word; overflow: hidden;
+    border-radius: 2px;
+    /* 新出现的译文淡入，替换时不闪 */
+    animation: in .12s ease-out;
+  }
+  @keyframes in { from { opacity: 0; } to { opacity: 1; } }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+  const root = document.getElementById('root');
+  const els = new Map();   // key -> element，同一段落跨次渲染复用，避免整屏重建闪烁
+
+  const hex = s => '#' + (s || '000000').padStart(6, '0');
+  const lum = s => { const n = parseInt(s || '0', 16); return (0.2126 * (n >> 16 & 255) + 0.7152 * (n >> 8 & 255) + 0.0722 * (n & 255)) / 255; };
+
+  // 译文按原文的行排：每行中线对齐原文对应行的中线（第一行对第一行，行距 = 原文行距），
+  // 字号 = 原文字号 0.95（中文字面比英文饱满）。塞不进原来的行数先缩，最多缩到原字号 0.8，
+  // 再不行就往下多排几行（以前一路缩到 9px，字小得看不清，多行时还全挤在框顶上像是挪了位置）。
+  function layout(el, b) {
+    const em = b.lh, n = b.n || 1;
+    const pitch = n > 1 && b.pitch ? b.pitch : em * 1.3;
+    const mid0 = b.mid0 != null ? b.mid0 : b.y + b.h / 2;
+    const px = Math.max(2, em * 0.12), py = Math.max(1, em * 0.18);
+    el.style.left = (b.x - px) + 'px';
+    el.style.width = (b.w + px * 2) + 'px';
+    el.style.padding = '0 ' + px + 'px';
+    el.style.height = 'auto';
+    const minFs = Math.max(10, em * 0.8);
+    let fs = Math.max(minFs, Math.min(48, em * 0.95)), lh = 0, lines = 0;
+    const measure = () => {
+      lh = Math.max(pitch, fs * 1.12);
+      el.style.fontSize = fs + 'px';
+      el.style.lineHeight = lh + 'px';
+      el.style.paddingTop = '0px';
+      lines = Math.max(1, Math.round(el.scrollHeight / lh));
+    };
+    measure();
+    while (lines > n && fs > minFs) { fs = Math.max(minFs, fs - 0.5); measure(); }
+    // 背景要盖住原文整块，也要盖住多出来的译文行
+    const textTop = mid0 - lh / 2;
+    const top = Math.min(textTop, b.y - py);
+    const bottom = Math.max(textTop + lines * lh, b.y + b.h + py);
+    el.style.top = top + 'px';
+    el.style.paddingTop = (textTop - top) + 'px';
+    el.style.height = (bottom - top) + 'px';
+  }
+
+  function paint(el, b) {
+    el.style.background = hex(b.bg);
+    // 取样出的字色和底色太接近（取样落在空白处）就按底色亮度选黑/白
+    const fg = Math.abs(lum(b.fg) - lum(b.bg)) < 0.25 ? (lum(b.bg) > 0.5 ? '111111' : 'f5f5f5') : b.fg;
+    el.style.color = hex(fg);
+  }
+
+  window.st.onBlocks(list => {
+    const seen = new Set();
+    const now = Date.now();
+    for (const b of list) {
+      seen.add(b.k);
+      let el = els.get(b.k);
+      if (el) { el.style.visibility = ''; delete el.dataset.gone; }
+      if (el && el.dataset.zh === b.zh) {
+        // 同一段同一译文：位置不动，只有底色/字色变了才重涂（悬停高亮）
+        if (el.dataset.c !== b.bg + b.fg) { el.dataset.c = b.bg + b.fg; paint(el, b); }
+        continue;
+      }
+      if (!el) { el = document.createElement('div'); el.className = 'b'; root.appendChild(el); els.set(b.k, el); }
+      el.dataset.zh = b.zh;
+      el.dataset.c = b.bg + b.fg;
+      el.textContent = b.zh;
+      paint(el, b);
+      layout(el, b);
+    }
+    // 暂时不在列表里的（所在区域刚变过、等重新识别）先藏起来留 5 秒：识别完原样回来时直接显示，
+    // 不重建、不重新淡入（visibility 切换不会重放 animation，display:none 会）
+    for (const [k, el] of els) {
+      if (seen.has(k)) continue;
+      if (!el.dataset.gone) { el.dataset.gone = now; el.style.visibility = 'hidden'; }
+      else if (now - el.dataset.gone > 5000) { el.remove(); els.delete(k); }
+    }
+  });
+
+  window.st.onHold(h => root.classList.toggle('hold', h));
+</script>
+</body>
+</html>

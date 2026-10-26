@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="110 110 804 804" width="1024" height="1024">
+<!-- ≤48px 简化版（大图 = 透明图标 002 叠影截图，前卡内容改成截图选区）：两张卡片保留错位叠影，描边加粗、卡片更实；
+     前卡里是压暗的屏幕 + 粗白取景角（截图选区），下方操作条简化成一条绿色胶囊；玻璃斜光条去掉——小尺寸下只剩噪点 -->
+<defs>
+  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#60a5fa"/><stop offset="1" stop-color="#c084fc"/></linearGradient>
+  <linearGradient id="mt" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34d399"/><stop offset="1" stop-color="#0ea5a4"/></linearGradient>
+  <clipPath id="pic"><rect x="384" y="228" width="422" height="470" rx="56"/></clipPath>
+</defs>
+<g transform="rotate(-11 512 512)">
+  <rect x="150" y="200" width="540" height="640" rx="96" fill="#fff" fill-opacity=".6" stroke="#0e1726" stroke-opacity=".5" stroke-width="34"/>
+</g>
+<g transform="rotate(7 512 512)">
+  <rect x="330" y="170" width="530" height="670" rx="96" fill="#fff" fill-opacity=".92" stroke="#0e1726" stroke-opacity=".5" stroke-width="34"/>
+  <rect x="384" y="228" width="422" height="470" rx="56" fill="url(#sky)"/>
+  <g clip-path="url(#pic)"><path d="M384 228H806V698H384Z M466 318V606H724V318Z" fill="#0e1726" fill-opacity=".45" fill-rule="evenodd"/></g>
+  <path d="M466 400V318H548 M642 318H724V400 M724 524V606H642 M548 606H466V524" fill="none" stroke="#fff" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="484" y="736" width="322" height="58" rx="29" fill="#22c55e" fill-opacity=".9"/>
+</g>
+</svg>

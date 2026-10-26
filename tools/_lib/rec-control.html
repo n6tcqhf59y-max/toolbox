@@ -1,0 +1,227 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+  .pill {
+    cursor: grab;
+    position: absolute; inset: 4px; border-radius: 999px;
+    display: flex; align-items: center; gap: 10px; padding: 0 6px 0 16px;
+    font: 600 13px "Segoe UI", system-ui, sans-serif; color: #f4f7fc;
+    background: rgba(22,26,36,0.80); backdrop-filter: blur(16px);
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,0.22),
+      inset 0 -2px 4px rgba(0,0,0,0.25),
+      inset 0 0 0 1px rgba(255,255,255,0.10);
+    animation: in .32s cubic-bezier(.3,1.35,.5,1) both;
+  }
+  body.dragging .pill { cursor: grabbing; }
+  @keyframes in { from { opacity: 0; transform: translateY(-6px) scale(.9); } to { opacity: 1; transform: none; } }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #ff4d42; box-shadow: 0 0 8px #ff4d42; animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+  .label { color: rgba(255,255,255,0.6); font-weight: 500; }
+  .time { font-variant-numeric: tabular-nums; min-width: 44px; }
+  .sp { flex: 1; }
+  .stop {
+    height: 32px; padding: 0 14px; border: 0; border-radius: 999px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+    font: 600 12.5px "Segoe UI", system-ui, sans-serif; color: #fff;
+    background: rgba(255,77,66,0.78);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.3);
+    transition: background .14s ease, transform .12s ease;
+  }
+  .pause {
+    display: none; height: 32px; padding: 0 12px; border: 0; border-radius: 999px; cursor: pointer;
+    align-items: center; gap: 6px;
+    font: 600 12.5px "Segoe UI", system-ui, sans-serif; color: #fff;
+    background: rgba(255,255,255,0.16);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.25);
+    transition: background .14s ease, transform .12s ease;
+  }
+  body.pausable .pause { display: inline-flex; }
+  .pause:hover { background: rgba(255,255,255,0.28); }
+  .pause:active { transform: scale(.95); }
+  .pause i { width: 9px; height: 10px; box-sizing: border-box; border-left: 3px solid #fff; border-right: 3px solid #fff; }
+  body.paused .pause i { width: 0; height: 0; border: 0; border-left: 9px solid #fff; border-top: 5px solid transparent; border-bottom: 5px solid transparent; }
+  body.paused .pause { background: rgba(255,190,70,0.85); color: #2a1d00; }
+  body.paused .pause i { border-left-color: #2a1d00; }
+  body.paused .dot { animation: none; background: #ffbe46; box-shadow: 0 0 8px #ffbe46; }
+  body.paused .time { color: #ffd88a; }
+  body.paused #wave { opacity: .25; }
+  body.stopping .pause { display: none; }
+  .stop:hover { background: rgba(255,97,86,0.95); }
+  .stop:active { transform: scale(.95); }
+  .stop i { width: 9px; height: 9px; border-radius: 2px; background: #fff; }
+  /* 麦克风声音（?mic=1）：铺在胶囊背景里的一汪颜色，说话时从底部带着波纹往上涌（canvas 在内容下面、按胶囊形状裁切） */
+  #wave { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; pointer-events: none; display: none; }
+  body.mic #wave { display: block; }
+  .pill > :not(#wave) { position: relative; }
+  body.mic .label, body.mic .time { text-shadow: 0 1px 3px rgba(0,0,0,0.55); }
+  body.stopping #wave { opacity: .3; transition: opacity .3s ease; }
+  body.stopping .dot { animation: none; background: #aaa; box-shadow: none; }
+  body.stopping .stop { background: rgba(255,255,255,0.15); pointer-events: none; }
+</style>
+</head>
+<body>
+<div class="pill">
+  <canvas id="wave"></canvas>
+  <div class="dot"></div>
+  <div class="label" id="label"></div>
+  <div class="time" id="time">00:00</div>
+  <div class="sp"></div>
+  <button class="pause" id="pause" title="暂停 / 继续"><i></i><span>暂停</span></button>
+  <button class="stop" id="stop" title="停止（再按一次快捷键也行）"><i></i><span>停止</span></button>
+</div>
+<script>
+const q = new URLSearchParams(location.search)
+const max = Number(q.get('max') || 0)
+document.getElementById('label').textContent = q.get('label') || '录制'
+const timeEl = document.getElementById('time')
+const fmt = (s) => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0')
+// 计时不含暂停：主进程每次暂停 / 继续发 { paused, ms }（已录时长），暂停时冻结、继续时从 ms 往后数
+let baseMs = 0, runFrom = Date.now(), isPaused = false
+setInterval(() => {
+  const s = Math.floor((isPaused ? baseMs : baseMs + Date.now() - runFrom) / 1000)
+  timeEl.textContent = max ? `${fmt(s)} / ${fmt(max)}` : fmt(s)
+}, 250)
+document.getElementById('stop').addEventListener('click', () => window.hud.stop())
+if (q.get('pause') === '1') {
+  document.body.classList.add('pausable')
+  document.querySelector('.stop span').textContent = '结束'
+  document.getElementById('stop').title = '结束录制并保存'
+  document.getElementById('pause').addEventListener('click', () => window.hud.pause())
+}
+window.hud.onState((s) => {
+  baseMs = s.ms; runFrom = Date.now(); isPaused = !!s.paused
+  document.body.classList.toggle('paused', isPaused)
+  document.querySelector('.pause span').textContent = isPaused ? '继续' : '暂停'
+})
+
+// 拖动：按住胶囊（停止按钮以外）拖走，挡着要看的东西时挪开。指针捕获保证鼠标甩出窗口也收得到松手
+const pillEl = document.querySelector('.pill')
+pillEl.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || e.target.closest('.stop, .pause')) return
+  pillEl.setPointerCapture(e.pointerId)
+  document.body.classList.add('dragging')
+  window.hud.drag(true)
+})
+const endDrag = () => {
+  if (!document.body.classList.contains('dragging')) return
+  document.body.classList.remove('dragging')
+  window.hud.drag(false)
+}
+pillEl.addEventListener('pointerup', endDrag)
+pillEl.addEventListener('pointercancel', endDrag)
+pillEl.addEventListener('lostpointercapture', endDrag)
+
+// ---- 麦克风声音：胶囊背景里涌上来的一汪颜色 ----
+// 收到 { pk 峰值, bands 16 段频谱 0~1 }（~30 次/秒）。
+//   液面高度 = 音量，走弹簧（往上涌时带过冲，像被顶起来再落回）；液面是几道错开移动的正弦波叠起来的，
+//   频谱让对应位置鼓起来（低频在中间、高频往两边），说得越响波越大；
+//   每次开口（音量突然上来）从底部中间放出一圈波纹，往上扩散、渐隐。静音时只剩底部一层浅浅的光在微微晃。
+if (q.get('mic') === '1') {
+  document.body.classList.add('mic')
+  const pill = document.querySelector('.pill')
+  pill.title = '麦克风：' + (q.get('micName') || '系统默认')
+  const cv = document.getElementById('wave'), g = cv.getContext('2d')
+  let bands = new Float32Array(16), sb = new Float32Array(16), level = 0, lastLevel = 0   // sb = 逐帧平滑后的频谱，液面不毛糙
+  const ripples = []   // { r, a }
+  let quietSince = 0
+  window.hud.onLevel((m) => {
+    if (!m || !m.bands) return
+    bands = Float32Array.from(m.bands)
+    const db = 20 * Math.log10(Math.max(m.pk || 0, 1e-5))
+    level = Math.max(0, Math.min(1, (db + 52) / 44))   // -52dB 以下算静音，-8dB 以上满格
+    // 开口：比上一刻明显变响，或者安静一阵后过了门槛 → 放一圈波纹
+    const now = performance.now()
+    if ((level - lastLevel > 0.16 || (level > 0.3 && now - quietSince > 250 && lastLevel <= 0.3)) && ripples.length < 6) {
+      ripples.push({ r: 0, a: Math.min(1, 0.45 + level * 0.7) })
+    }
+    if (level <= 0.3) quietSince = quietSince || now; else quietSince = 0
+    lastLevel = level
+  })
+  let W = 0, H = 0, dpr = 1
+  const fit = () => {
+    dpr = devicePixelRatio || 1
+    W = cv.clientWidth; H = cv.clientHeight
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr)
+  }
+  fit(); addEventListener('resize', fit)
+
+  // 液面在 x 处鼓起多少：频谱按 低频居中、高频两边 摊开，再平滑
+  const bump = (x) => {
+    const d = Math.min(1, Math.abs(x / W - 0.5) * 2)
+    const f = d * 15, i0 = Math.floor(f), t = f - i0
+    return sb[i0] * (1 - t) + sb[Math.min(15, i0 + 1)] * t
+  }
+  let lvl = 0, vel = 0, energy = 0, ph = 0, last = performance.now()
+  const surface = (x, base, amp, k, off) =>
+    base
+    - amp * (0.55 * Math.sin(x * 0.045 * k + ph * 1.9 + off) + 0.35 * Math.sin(x * 0.083 * k - ph * 2.6 + off * 1.7) + 0.25 * Math.sin(x * 0.021 + ph * 1.1))
+    - energy * bump(x) * H * 0.38
+
+  const tick = (now) => {
+    const dt = Math.min(3, (now - last) / 16.7); last = now
+    ph += 0.045 * dt * (1 + energy * 1.8)
+    // 液面高度：弹簧，阻尼偏小 → 往上涌会冲过头再落回
+    const want = 0.10 + level * 0.62
+    vel = (vel + (want - lvl) * (want > lvl ? 0.16 : 0.05) * dt) * Math.pow(0.80, dt)
+    lvl = Math.max(0.04, lvl + vel * dt)
+    energy += (level - energy) * (level > energy ? 0.35 : 0.06) * dt
+    for (let i = 0; i < 16; i++) sb[i] += (bands[i] - sb[i]) * Math.min(1, 0.18 * dt)
+
+    g.setTransform(dpr, 0, 0, dpr, 0, 0)
+    g.clearRect(0, 0, W, H)
+    const base = H - lvl * H
+    const amp = 1.2 + energy * 5.5
+    const STEP = 4
+
+    // 后面一层：浅、偏青、相位错开，比前层略高
+    g.beginPath(); g.moveTo(0, H)
+    for (let x = 0; x <= W + STEP; x += STEP) g.lineTo(x, surface(x, base - 3 - energy * 3, amp * 0.9, 0.8, 2.1))
+    g.lineTo(W, H); g.closePath()
+    let lg = g.createLinearGradient(0, base - 14, 0, H)
+    lg.addColorStop(0, 'rgba(80,210,230,0.26)'); lg.addColorStop(1, 'rgba(60,170,200,0.06)')
+    g.fillStyle = lg; g.fill()
+
+    // 前面一层：主色，上亮下透
+    g.beginPath(); g.moveTo(0, H)
+    const top = []
+    for (let x = 0; x <= W + STEP; x += STEP) { const y = surface(x, base, amp, 1, 0); top.push([x, y]); g.lineTo(x, y) }
+    g.lineTo(W, H); g.closePath()
+    lg = g.createLinearGradient(0, base - 12, 0, H)
+    lg.addColorStop(0, `rgba(110,240,175,${(0.42 + energy * 0.25).toFixed(3)})`)
+    lg.addColorStop(0.6, 'rgba(60,200,140,0.20)')
+    lg.addColorStop(1, 'rgba(40,160,120,0.06)')
+    g.fillStyle = lg; g.fill()
+
+    // 液面高光线
+    g.beginPath()
+    top.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)))
+    g.strokeStyle = `rgba(210,255,232,${(0.35 + energy * 0.5).toFixed(3)})`
+    g.lineWidth = 1.2; g.stroke()
+
+    // 波纹：从底部中间往上、往两边扩散的弧，越扩越淡
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const rp = ripples[i]
+      rp.r += (2.2 + rp.r * 0.035) * dt
+      rp.a *= Math.pow(0.955, dt)
+      if (rp.a < 0.03 || rp.r > W * 0.7) { ripples.splice(i, 1); continue }
+      g.beginPath()
+      g.ellipse(W / 2, H + 4, rp.r * 1.9, rp.r * 0.55, 0, Math.PI, 2 * Math.PI)
+      g.strokeStyle = `rgba(190,255,225,${(rp.a * 0.55).toFixed(3)})`
+      g.lineWidth = 2.2 * rp.a + 0.6
+      g.stroke()
+    }
+    requestAnimationFrame(tick)
+  }
+  requestAnimationFrame(tick)
+}
+window.hud.onStopping(() => {
+  document.body.classList.add('stopping')
+  document.querySelector('.stop span').textContent = '正在保存…'
+})
+</script>
+</body>
+</html>

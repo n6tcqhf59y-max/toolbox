@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "工具箱 · 视频缓存助手",
+  "version": "1.2.0",
+  "description": "配合本机「工具箱」的视频获取 / 音频获取：把网页正在播放的视频缓存交给工具箱保存。只和本机 127.0.0.1 通信。",
+  "permissions": ["scripting", "cookies"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "sw.js" },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["hook.js"], "run_at": "document_start", "all_frames": true, "match_about_blank": true, "world": "MAIN" },
+    { "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_start", "all_frames": true, "match_about_blank": true }
+  ]
+}

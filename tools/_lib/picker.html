@@ -1,0 +1,1078 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; user-select: none; cursor: crosshair; }
+  #bg { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  /* 压暗层：有选区时用 clip-path 抠一个洞，选区里是原亮度 */
+  /* 进场：窗口完全显示后开始慢慢压暗，否则动画在窗口透明时就播完了，看起来是一下子变暗 */
+  #dim { position: fixed; inset: 0; background: rgba(0,0,0,0.42); opacity: 0; }
+  #dim.showing { transition: opacity .5s cubic-bezier(.45,0,.25,1); }
+  /* 退场（复制 / 钉住 / 取消）：压暗层淡掉，窗口收掉时屏幕正好是原样 */
+  body.ready.lifted #dim, body.ready.closing #dim { opacity: 0; transition: opacity .22s ease; }
+
+  #sel {
+    position: fixed; display: none; box-sizing: border-box;
+    border: 1.5px solid rgba(120,185,255,0.95);
+    box-shadow: 0 0 0 0 rgba(0,0,0,0);
+    transition: box-shadow .22s ease, border-color .22s ease;
+  }
+  body.has-sel #sel { display: block; }
+  /* 自动识别的候选框（还没点）：粗一点，在窗口之间平滑滑动 */
+  body.cand #sel { display: block; border-width: 2.5px; border-color: rgba(90,170,255,0.95); }
+  body.cand #sel, body.cand #dim {
+    transition: left .2s cubic-bezier(.25,.8,.3,1), top .2s cubic-bezier(.25,.8,.3,1),
+      width .2s cubic-bezier(.25,.8,.3,1), height .2s cubic-bezier(.25,.8,.3,1),
+      clip-path .2s cubic-bezier(.25,.8,.3,1), opacity .42s cubic-bezier(.45,0,.25,1);
+  }
+  body.cand #size { display: block; }
+  body.fixed #sel { cursor: move; }
+  body.rz #sel { cursor: inherit !important; }   /* resize 开着：光标由 JS 按悬停位置设（移动 / 各方向拉伸） */
+  /* 8 个拉伸手柄（cfg.resize）：只画，命中判断在 JS（hitHandle），不挡鼠标 */
+  #sel .hd { position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; box-sizing: border-box; display: none; pointer-events: none;
+    background: #fff; border: 1.5px solid rgba(90,170,255,0.95); border-radius: 2.5px; box-shadow: 0 1px 4px rgba(0,0,0,0.4); }
+  body.has-sel:not(.cand) #sel .hd { display: block; }
+  body.leaving #sel .hd { display: none; }
+  /* 定住的一下：外圈一道亮框从外往里收 */
+  #sel .lock {
+    position: absolute; inset: -1.5px; border-radius: 2px; pointer-events: none; opacity: 0;
+    border: 2px solid rgba(160,210,255,0.95);
+  }
+  body.fixed #sel .lock { animation: lock .34s cubic-bezier(.2,.9,.3,1) both; }
+  @keyframes lock {
+    0%   { opacity: .9; transform: scale(1.035); }
+    100% { opacity: 0;  transform: scale(1); }
+  }
+  #sel .flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+  #sel.flashing .flash { animation: flash .32s ease-out both; }
+  @keyframes flash { 0% { opacity: .6; } 100% { opacity: 0; } }
+  /* 钉住：外面的暗罩淡掉，选区"浮起来"（投影变大），和钉图窗口的初始样子对上 */
+  #sel.lifting {
+    border-color: rgba(120,185,255,0.75);
+    box-shadow: 0 14px 36px rgba(0,0,0,0.55);
+  }
+
+  #size {
+    position: fixed; display: none; padding: 3px 8px; border-radius: 6px;
+    font: 12px/1.3 "Segoe UI", system-ui, sans-serif; color: #fff;
+    background: rgba(20,24,32,0.78); pointer-events: none; white-space: nowrap;
+  }
+  body.has-sel #size { display: block; }
+  body.leaving #size, body.leaving #bar, body.leaving #hint { opacity: 0; transition: opacity .15s ease; }
+
+  #hint {
+    position: fixed; top: 22px; left: 50%; transform: translateX(-50%);
+    padding: 8px 16px; border-radius: 999px; pointer-events: none;
+    font: 13px "Segoe UI", system-ui, sans-serif; color: rgba(255,255,255,0.92);
+    background: rgba(20,24,32,0.62); backdrop-filter: blur(10px);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 0 4px 14px rgba(0,0,0,0.35);
+    transition: opacity .2s ease;
+  }
+  #hint { opacity: 0; transform: translate(-50%, -12px); transition: opacity .3s ease, transform .4s cubic-bezier(.3,1.35,.5,1); }
+  body.ready #hint { opacity: 1; transform: translate(-50%, 0); transition-delay: .12s; }
+  body.ready.has-sel #hint, body.ready.leaving #hint { opacity: 0; transition-delay: 0s; }
+
+
+  /* 比例条（ratios 按钮）：框选一开始就在顶部，选区前后都能点；点一个 = 之后拖框锁这个比例，已有选区立刻按比例收 */
+  #dock {
+    position: fixed; top: 20px; left: 50%; display: none; align-items: center; gap: 3px; padding: 5px 6px 5px 14px;
+    border-radius: 16px; cursor: default; opacity: 0; transform: translate(-50%, -12px);
+    background: rgba(22,26,36,0.72); backdrop-filter: blur(16px) saturate(1.4);
+    box-shadow: inset 0 1.5px 0 rgba(255,255,255,0.22), inset 0 -2px 4px rgba(0,0,0,0.25), inset 0 0 0 1px rgba(255,255,255,0.10), 0 10px 28px rgba(0,0,0,0.45);
+    transition: opacity .3s ease, transform .4s cubic-bezier(.3,1.35,.5,1);
+  }
+  body.has-dock #dock { display: flex; }
+  body.ready #dock { opacity: 1; transform: translate(-50%, 0); transition-delay: .1s; }
+  body.leaving #dock { opacity: 0; transition: opacity .15s ease; transition-delay: 0s; }
+  body.has-dock #hint { top: 76px; }
+  #dock .dl { font: 600 12px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: rgba(255,255,255,0.5); margin-right: 6px; white-space: nowrap; }
+  #dock .rc {
+    display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px; border: 0; border-radius: 10px; cursor: pointer;
+    font: 600 12.5px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: rgba(244,247,252,0.78); background: transparent;
+    transition: background .14s ease, color .14s ease, transform .12s ease, box-shadow .14s ease;
+  }
+  #dock .rc:hover { background: rgba(255,255,255,0.13); color: #fff; }
+  #dock .rc:active { transform: scale(.94); }
+  #dock .rc i { display: block; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 2.5px; flex: none; transition: transform .25s cubic-bezier(.3,1.5,.5,1); }
+  #dock .rc.free i { border-style: dashed; }
+  #dock .rc.cur { color: #fff; background: rgba(60,170,120,0.52); box-shadow: inset 0 1px 0 rgba(255,255,255,0.16), inset 0 0 0 1px rgba(140,230,180,0.5); }
+  #dock .rc.cur i { transform: scale(1.12); }
+
+  /* 按钮条：玻璃胶囊，和主界面 ☰ 同一套凸起质感 */
+  #bar {
+    position: fixed; display: none; gap: 8px; padding: 6px;
+    border-radius: 14px; cursor: default;
+    background: rgba(22,26,36,0.72); backdrop-filter: blur(16px) saturate(1.4);
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,0.22),
+      inset 0 -2px 4px rgba(0,0,0,0.25),
+      inset 0 0 0 1px rgba(255,255,255,0.10),
+      0 10px 28px rgba(0,0,0,0.45);
+    transform-origin: var(--ox, 50%) var(--oy, 0%);
+  }
+  body.fixed #bar { display: flex; animation: barIn .34s cubic-bezier(.3,1.35,.5,1) both; }
+  @keyframes barIn {
+    0%   { opacity: 0; transform: translateY(var(--dy, -8px)) scale(.86); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .btn {
+    display: inline-flex; align-items: center; gap: 7px;
+    height: 36px; padding: 0 16px; border: 0; border-radius: 10px; cursor: pointer;
+    font: 600 13px "Segoe UI", system-ui, sans-serif; color: #f4f7fc;
+    background: rgba(255,255,255,0.08);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.16), inset 0 0 0 1px rgba(255,255,255,0.06);
+    transition: background .14s ease, transform .12s ease;
+    opacity: 0; animation: btnIn .3s cubic-bezier(.3,1.3,.5,1) both;
+  }
+  .slot { position: relative; display: flex; }
+  .slot:nth-child(2) .btn { animation-delay: .05s; }
+  .slot:nth-child(3) .btn { animation-delay: .1s; }
+  .slot:nth-child(4) .btn { animation-delay: .15s; }
+  @keyframes btnIn { 0% { opacity: 0; transform: translateY(4px); } 100% { opacity: 1; transform: none; } }
+  .btn:hover { background: rgba(120,185,255,0.30); }
+  .btn:active { transform: scale(.96); }
+  .btn.primary { background: rgba(80,150,255,0.55); }
+  .btn.primary:hover { background: rgba(100,170,255,0.72); }
+  /* 开关按钮（toggle: true）：点一下只切换开/关，不结束框选；关 = 图标上一道斜杠、字变淡 */
+  .btn.toggle { color: rgba(244,247,252,0.6); }
+  .btn.toggle.on { color: #fff; background: rgba(60,170,120,0.50); box-shadow: inset 0 1px 0 rgba(255,255,255,0.16), inset 0 0 0 1px rgba(140,230,180,0.45); }
+  .btn.toggle.on:hover { background: rgba(70,190,135,0.62); }
+  .btn.toggle .slash { transition: opacity .14s ease; }
+  .btn.toggle.on .slash { opacity: 0; }
+  /* 选设备（devices: 'audioinput'）：按钮右侧的 ▾，点它弹设备菜单，点按钮其余部分照旧开/关 */
+  .btn .caret { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 26px;
+    margin: 0 -10px 0 0; border-radius: 7px; border-left: 1px solid rgba(255,255,255,0.16); }
+  .btn .caret:hover { background: rgba(255,255,255,0.16); }
+  .btn .caret svg { width: 12px; height: 12px; }
+  .mi.dev { max-width: 340px; }
+  .mi.dev span { overflow: hidden; text-overflow: ellipsis; }
+  .mi.dev svg { visibility: hidden; }
+  .mi.dev.cur svg { visibility: visible; }
+  .mi.dev.cur { color: #8fe0b4; }
+  .menu-note { max-width: 300px; padding: 6px 12px 4px; margin-top: 4px; border-top: 1px solid rgba(255,255,255,0.08);
+    font: 500 11.5px/1.45 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: rgba(255,255,255,0.5); white-space: normal; }
+  /* 按钮上的快捷键键帽：常驻显示 */
+  .btn kbd {
+    margin-left: 2px; padding: 2px 6px; border-radius: 5px;
+    font: 600 11px "Segoe UI", system-ui, sans-serif; color: rgba(255,255,255,0.92);
+    background: rgba(0,0,0,0.25);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22), 0 1px 0 rgba(255,255,255,0.12);
+  }
+  /* 按钮菜单：在按钮上点右键弹出（.slot.open），左键点别处 / Esc / 再右键 收起。
+     默认往下弹，下面放不下（#bar.menu-up）往上弹。 */
+  .menu {
+    position: absolute; top: 100%; padding-top: 8px; z-index: 5;
+    pointer-events: none; opacity: 0; visibility: hidden;
+    transform: translateY(-6px) scale(.96);
+    transition: opacity .16s ease, transform .22s cubic-bezier(.3,1.35,.5,1), visibility 0s linear .22s;
+  }
+  .menu.al-right { right: -6px; transform-origin: right top; }
+  .menu.al-left { left: -6px; transform-origin: left top; }
+  #bar.menu-up .menu { top: auto; bottom: 100%; padding-top: 0; padding-bottom: 8px; transform: translateY(6px) scale(.96); }
+  #bar.menu-up .menu.al-right { transform-origin: right bottom; }
+  #bar.menu-up .menu.al-left { transform-origin: left bottom; }
+  .slot.open .menu {
+    pointer-events: auto; opacity: 1; visibility: visible; transform: none;
+    transition: opacity .16s ease, transform .24s cubic-bezier(.3,1.35,.5,1), visibility 0s;
+  }
+  .slot.open .btn { background: rgba(120,185,255,0.30); }
+  .slot.open .btn.primary { background: rgba(100,170,255,0.72); }
+  .menu-in {
+    min-width: 188px; padding: 6px; border-radius: 12px;
+    background: rgba(22,26,36,0.92); backdrop-filter: blur(16px) saturate(1.4);
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,0.18),
+      inset 0 0 0 1px rgba(255,255,255,0.10),
+      0 12px 28px rgba(0,0,0,0.5);
+  }
+  .mi {
+    display: flex; align-items: center; gap: 9px; width: 100%;
+    height: 34px; padding: 0 12px; border: 0; border-radius: 8px; cursor: pointer;
+    font: 600 13px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #f4f7fc; text-align: left;
+    background: transparent; white-space: nowrap;
+    transition: background .12s ease;
+  }
+  .mi:hover { background: rgba(120,185,255,0.30); }
+  .mi:active { background: rgba(120,185,255,0.45); }
+  .mi svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: .85; }
+  .btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ---- 画图（cfg.draw）：工具组在按钮条最前面 ---- */
+  #ink { position: fixed; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+  #bar { flex-wrap: wrap; max-width: calc(100vw - 16px); box-sizing: border-box; }
+  .tools { display: flex; align-items: center; gap: 2px; padding-right: 6px; margin-right: 2px;
+    border-right: 1px solid rgba(255,255,255,0.12); animation: btnIn .3s cubic-bezier(.3,1.3,.5,1) both; }
+  .tb {
+    width: 34px; height: 36px; border: 0; border-radius: 9px; padding: 0; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: rgba(244,247,252,0.85); background: transparent; transition: background .14s ease, color .14s ease, transform .12s ease;
+  }
+  .tb:hover { background: rgba(255,255,255,0.12); color: #fff; }
+  .tb:active { transform: scale(.92); }
+  .tb.on { background: rgba(80,150,255,0.55); color: #fff; box-shadow: inset 0 0 0 1px rgba(160,205,255,0.5); }
+  .tb:disabled { opacity: .35; cursor: default; background: transparent; }
+  .tb svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .sep { width: 1px; height: 22px; margin: 0 4px; background: rgba(255,255,255,0.14); }
+  .sw { width: 18px; height: 18px; margin: 0 2px; border-radius: 50%; border: 0; padding: 0; cursor: pointer;
+    box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.35); transition: transform .12s ease, box-shadow .12s ease; }
+  .sw:hover { transform: scale(1.15); }
+  .sw.on { box-shadow: 0 0 0 2px rgba(22,26,36,0.9), 0 0 0 4px #fff; }
+  .sz { width: 26px; height: 36px; border: 0; padding: 0; border-radius: 8px; cursor: pointer; background: transparent;
+    display: inline-flex; align-items: center; justify-content: center; }
+  .sz:hover { background: rgba(255,255,255,0.12); }
+  .sz i { display: block; border-radius: 50%; background: rgba(244,247,252,0.6); }
+  .sz.on i { background: #fff; box-shadow: 0 0 0 2px rgba(80,150,255,0.8); }
+  body.tool, body.tool #sel { cursor: crosshair; }
+  body.tool-text, body.tool-text #sel { cursor: text; }
+  /* 文字工具的输入框：透明底、虚线框，字色字号和最后画出来的一样 */
+  #textEd {
+    position: fixed; display: none; margin: 0; padding: 2px 3px; min-width: 40px; min-height: 1.3em;
+    border: 1.5px dashed rgba(255,255,255,0.85); border-radius: 3px; outline: none; resize: none; overflow: hidden;
+    background: rgba(0,0,0,0.12); white-space: pre; line-height: 1.3; cursor: text;
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; font-weight: 600;
+    box-shadow: 0 0 0 1px rgba(0,0,0,0.35);
+  }
+
+  #toast {
+    position: fixed; top: 12px; left: 50%; padding: 10px 18px; border-radius: 999px; opacity: 0; pointer-events: none;
+    font: 600 13px "Segoe UI", system-ui, sans-serif; color: #fff;
+    background: rgba(40,140,90,0.88); box-shadow: 0 8px 24px rgba(0,0,0,0.32);
+    transform: translateX(-50%) translateY(-12px);
+  }
+  #toast.show { animation: toast .5s cubic-bezier(.3,1.3,.5,1) both; }
+  @keyframes toast {
+    0% { opacity: 0; transform: translateX(-50%) translateY(-24px); }
+    40% { opacity: 1; transform: translateX(-50%) translateY(0); }
+    100% { opacity: 1; transform: translateX(-50%) translateY(0); }
+  }
+</style>
+</head>
+<body>
+<canvas id="bg"></canvas>
+<div id="dim"></div>
+<canvas id="ink"></canvas>
+<div id="sel"><div class="lock"></div><div class="flash"></div></div>
+<div id="size"></div>
+<div id="hint"></div>
+<div id="dock"></div>
+<div id="bar"></div>
+<div id="toast"></div>
+<textarea id="textEd" spellcheck="false" rows="1"></textarea>
+<script>
+const $ = (id) => document.getElementById(id)
+const cv = $('bg'), sel = $('sel'), sizeEl = $('size'), bar = $('bar'), hint = $('hint'), toast = $('toast')
+const body = document.body
+bar.addEventListener('mousedown', (e) => e.stopPropagation())  // 点按钮条空隙别变成重新框选
+$('dock').addEventListener('mousedown', (e) => e.stopPropagation())
+const ICONS = {
+  copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
+  pin:  '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 4 3v2H6v-2l4-3z"/><path d="M12 15v6"/></svg>',
+  rec:  '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" fill="currentColor"/></svg>',
+  desktop: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  translate: '<svg viewBox="0 0 24 24"><path d="M4 5h9M8.5 3v2M11 5c-.6 3.6-3 6.6-6.5 8.5M6.5 8.5c1 2 2.8 3.7 5 4.8"/><path d="M13 21l4-9 4 9M14.4 18h5.2"/></svg>',
+  history: '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  chev: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>',
+  ratio: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10V9h1M17 14v1h-1"/></svg>',
+  mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/><path class="slash" d="M4 4l16 16"/></svg>',
+}
+
+let cfg = null
+let state = 'idle'          // idle | press（按下还没拖）| drag | fixed | move | leaving
+let r = null                // 当前选区 {x,y,width,height}（CSS px = DIP）
+let ax = 0, ay = 0, grab = null
+
+window.picker.onInit((data) => {
+  cfg = data
+  // BGRA -> RGBA，画到物理分辨率的 canvas 上（CSS 铺满 = 1:1 物理像素，不糊）
+  cv.width = data.w; cv.height = data.h
+  const ctx = cv.getContext('2d')
+  const src = data.bgra
+  const img = ctx.createImageData(data.w, data.h)
+  const dst = img.data
+  for (let i = 0; i < dst.length; i += 4) {
+    dst[i] = src[i + 2]; dst[i + 1] = src[i + 1]; dst[i + 2] = src[i]; dst[i + 3] = 255
+  }
+  ctx.putImageData(img, 0, 0)
+  hint.textContent = data.hint || ('单击选中窗口 · 拖动框选 · 鼠标贴屏幕边缘选整屏' + (data.enterAll ? ' · 回车选整屏' : '') + ' · Esc 取消')
+  wins = data.wins || []
+  startCur = data.cursor || null
+  if (data.resize) {
+    body.classList.add('rz')
+    for (const h of ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']) {
+      const d = document.createElement('i')
+      d.className = 'hd'
+      d.style.left = h.includes('w') ? '0%' : h.includes('e') ? '100%' : '50%'
+      d.style.top = h.includes('n') ? '0%' : h.includes('s') ? '100%' : '50%'
+      sel.appendChild(d)
+    }
+  }
+  for (const b of data.buttons) {
+    if (b.ratios) { buildDock(b); continue }
+    const el = document.createElement('button')
+    el.className = 'btn' + (b.primary ? ' primary' : '') + (b.toggle ? ' toggle' : '') + (b.toggle && b.on ? ' on' : '')
+    el.innerHTML = (ICONS[b.icon] || '') + '<span></span>'
+    el.lastChild.textContent = b.label
+    if (b.toggle) b.on = !!b.on
+    if (b.key) {
+      const kbd = document.createElement('kbd')
+      kbd.textContent = keyLabel(b.key)
+      el.appendChild(kbd)
+    }
+    el.addEventListener('mousedown', (e) => {
+      e.stopPropagation()
+      if (e.button === 2 && b.menu && b.menu.length) toggleMenu(slot)
+      else if (e.button === 0 && openSlot && openSlot !== slot) closeMenu()
+    })
+    el.addEventListener('click', (e) => {
+      e.stopPropagation()
+      if (b.devices && e.target.closest('.caret')) { openDeviceMenu(b, el, slot); return }
+      if (b.toggle) { b.on = !b.on; el.classList.toggle('on', b.on); return }
+      choose(b)
+    })
+    const slot = document.createElement('div')
+    slot.className = 'slot'
+    if (b.menu && b.menu.length) el.title = '右键：更多选项'
+    slot.appendChild(el)
+    if (b.menu && b.menu.length) {
+      // 最右边的按钮菜单右对齐，其余左对齐，免得菜单伸出屏幕
+      const last = b === data.buttons[data.buttons.length - 1]
+      const menu = document.createElement('div')
+      menu.className = 'menu ' + (last ? 'al-right' : 'al-left')
+      const inner = document.createElement('div')
+      inner.className = 'menu-in'
+      for (const m of b.menu) {
+        const mi = document.createElement('button')
+        mi.className = 'mi'
+        mi.innerHTML = (ICONS[m.icon] || '') + '<span></span>'
+        mi.lastChild.textContent = m.label
+        mi.addEventListener('mousedown', (e) => e.stopPropagation())
+        mi.addEventListener('click', (e) => { e.stopPropagation(); choose(m) })
+        inner.appendChild(mi)
+      }
+      menu.appendChild(inner)
+      menu.addEventListener('mousedown', (e) => e.stopPropagation())
+      slot.appendChild(menu)
+    }
+    if (b.devices) addDeviceMenu(b, el, slot)
+    bar.appendChild(slot)
+  }
+  if (data.draw) buildTools()
+  requestAnimationFrame(() => requestAnimationFrame(() => window.picker.painted()))
+})
+
+const keyLabel = (k) => k.replace(/CommandOrControl|CmdOrCtrl/i, 'Ctrl')
+// 窗口有焦点时页面自己也认这个键（全局注册失败时的兜底）
+function keyMatch(k, e) {
+  const parts = k.split('+'), key = parts.pop().toLowerCase()
+  const ctrl = parts.some((p) => /^(CommandOrControl|CmdOrCtrl|Control|Ctrl)$/i.test(p))
+  const alt = parts.some((p) => /^(Alt|Option)$/i.test(p))
+  const shift = parts.some((p) => /^Shift$/i.test(p))
+  return e.key.toLowerCase() === key && e.ctrlKey === ctrl && e.altKey === alt && e.shiftKey === shift
+}
+
+// 快捷键处理（如 Ctrl+C 复制）
+// 先让整屏完整暗下来（.5s），之后鼠标真的动了才开始自动识别
+window.picker.onRevealed(() => {
+  const dim = $('dim')
+  body.classList.add('ready')
+  // 一帧后启用过渡动画
+  requestAnimationFrame(() => {
+    dim.classList.add('showing')
+    dim.style.opacity = '1'
+    setTimeout(() => { candArmed = true }, 550)
+  })
+})
+window.picker.onCancel(() => cancel())
+
+// 按钮右键菜单
+let openSlot = null
+function closeMenu() {
+  if (!openSlot) return false
+  openSlot.classList.remove('open'); openSlot = null
+  return true
+}
+function toggleMenu(slot) {
+  const was = openSlot === slot
+  closeMenu()
+  if (!was) { slot.classList.add('open'); openSlot = slot }
+}
+
+// 取消也走一遍淡出，不直接消失。菜单开着时 Esc 只收菜单。
+function cancel() {
+  if (closeMenu()) { window.picker.alive(); return }
+  if (editing) { endText(false); window.picker.alive(); return }   // 打字时 Esc 只放弃这段文字
+  if (state === 'leaving') return
+  state = 'leaving'
+  body.classList.add('leaving', 'closing')
+  setTimeout(() => window.picker.done(null), 200)
+}
+
+// 回车 = 主按钮（primary），没有就第一个
+const mainBtn = () => cfg.buttons.find((b) => b.primary) || cfg.buttons[0]
+
+window.picker.onKey((id) => {
+  if (r && cfg && cfg.buttons.length && state !== 'leaving') {
+    choose(cfg.buttons.find((b) => b.key && b.id === id) || mainBtn())
+  }
+})
+
+// ---- 自动识别：鼠标下最上层的窗口；贴到屏幕边缘 = 整屏 ----
+let wins = []
+let cand = null
+const EDGE = 3
+function candAt(x, y) {
+  const W = innerWidth, H = innerHeight
+  if (x <= EDGE || y <= EDGE || x >= W - 1 - EDGE || y >= H - 1 - EDGE) return { x: 0, y: 0, width: W, height: H }
+  for (const w of wins) if (x >= w.x && x < w.x + w.width && y >= w.y && y < w.y + w.height) return w
+  return { x: 0, y: 0, width: W, height: H }
+}
+let candArmed = false   // 压暗动画走完才允许识别
+let startCur = null     // 进入时鼠标位置：窗口出现时的"假 mousemove"不算移动
+function updateCand(x, y) {
+  if (r) return
+  const c = candAt(x, y)
+  if (cand && c.x === cand.x && c.y === cand.y && c.width === cand.width && c.height === cand.height) return
+  if (!cand) {
+    // 第一次出现：识别框从鼠标那一点展开到窗口大小（clip-path / 尺寸都走过渡）
+    body.classList.add('cand')
+    document.getElementById('dim').style.clipPath =
+      `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${x}px ${y}px, ${x}px ${y}px, ${x}px ${y}px, ${x}px ${y}px, ${x}px ${y}px)`
+    Object.assign(sel.style, { left: x + 'px', top: y + 'px', width: '0px', height: '0px' })
+    void sel.offsetWidth
+  }
+  cand = c
+  draw()
+}
+
+function norm(x1, y1, x2, y2) {
+  const W = innerWidth, H = innerHeight
+  x1 = Math.max(0, Math.min(W, x1)); x2 = Math.max(0, Math.min(W, x2))
+  y1 = Math.max(0, Math.min(H, y1)); y2 = Math.max(0, Math.min(H, y2))
+  return { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) }
+}
+
+// 拖框矩形：锁了比例就在拖出的框里收成比例，角点贴着起点
+function dragRect(x, y) {
+  const q = norm(ax, ay, x, y), k = curRatio()
+  if (!k) return q
+  let w = q.width, h = q.height
+  if (w / h > k) w = h * k; else h = w / k
+  return { x: x >= ax ? ax : ax - w, y: y >= ay ? ay : ay - h, width: w, height: h }
+}
+
+function draw() {
+  const dim = document.getElementById('dim')
+  const s = r || cand
+  body.classList.toggle('cand', !r && !!cand)
+  if (!s) { body.classList.remove('has-sel'); dim.style.clipPath = ''; return }
+  body.classList.toggle('has-sel', !!r)
+  const x1 = s.x, y1 = s.y, x2 = s.x + s.width, y2 = s.y + s.height
+  dim.style.clipPath = `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${x1}px ${y1}px, ${x2}px ${y1}px, ${x2}px ${y2}px, ${x1}px ${y2}px, ${x1}px ${y1}px)`
+  Object.assign(sel.style, { left: s.x + 'px', top: s.y + 'px', width: s.width + 'px', height: s.height + 'px' })
+  const k = cfg ? cfg.w / innerWidth : devicePixelRatio
+  sizeEl.textContent = `${Math.round(s.width * k)} × ${Math.round(s.height * k)}`
+  const sy = s.y >= 28 ? s.y - 26 : s.y + 6
+  sizeEl.style.left = (s.x + (s.y >= 28 ? 0 : 6)) + 'px'
+  sizeEl.style.top = sy + 'px'
+}
+
+// 按钮条放选区下方右对齐；下面放不下放上面；都放不下放选区里面底部
+function placeBar() {
+  const bw = bar.offsetWidth || 240, bh = bar.offsetHeight || 48, G = 10
+  let left = Math.min(Math.max(8, r.x + r.width - bw), innerWidth - bw - 8)
+  let top, dy
+  if (r.y + r.height + G + bh <= innerHeight - 8) { top = r.y + r.height + G; dy = '-8px' }
+  else if (r.y - G - bh >= 8) { top = r.y - G - bh; dy = '8px' }
+  else { top = r.y + r.height - bh - G; dy = '8px' }
+  bar.style.left = left + 'px'; bar.style.top = top + 'px'
+  bar.style.setProperty('--dy', dy)
+  bar.style.setProperty('--ox', Math.max(0, r.x + r.width / 2 - left) + 'px')
+  bar.style.setProperty('--oy', dy === '-8px' ? '0%' : '100%')
+  // 悬停菜单下面放不下就往上弹
+  bar.classList.toggle('menu-up', top + bh + 8 + 130 > innerHeight)
+}
+
+function fix() {
+  state = 'fixed'
+  body.classList.remove('fixed'); void body.offsetWidth
+  body.classList.add('fixed')
+  bar.style.display = 'flex'; placeBar(); bar.style.display = ''
+}
+function unfix() { body.classList.remove('fixed'); state = 'idle' }
+
+// ---- 选区拉伸（cfg.resize）：定住后拖边 / 角改大小，锁了比例就保持比例 ----
+// 命中：靠近选区边框 8px 内（选区很小时收窄，留出中间能拖动的地方）；返回 'nw' 'n' 'ne' 'e' 'se' 's' 'sw' 'w' 或 ''
+function hitHandle(x, y) {
+  if (!r || !cfg || !cfg.resize) return ''
+  const T = 8, L = r.x, Tp = r.y, R = r.x + r.width, B = r.y + r.height
+  if (x < L - T || x > R + T || y < Tp - T || y > B + T) return ''
+  const tol = Math.min(T, r.width / 3, r.height / 3)
+  const v = Math.abs(y - Tp) <= tol ? 'n' : Math.abs(y - B) <= tol ? 's' : ''
+  const h = Math.abs(x - L) <= tol ? 'w' : Math.abs(x - R) <= tol ? 'e' : ''
+  return v + h
+}
+const CURSORS = { n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize' }
+function resizeRect(h, x, y, o) {
+  const W = innerWidth, H = innerHeight, k = curRatio(), MIN = 24
+  x = Math.max(0, Math.min(W, x)); y = Math.max(0, Math.min(H, y))
+  const L = o.x, T = o.y, R = o.x + o.width, B = o.y + o.height
+  const hw = h.includes('w'), he = h.includes('e'), hn = h.includes('n'), hs = h.includes('s')
+  let nl = L, nt = T, nr = R, nb = B
+  if (hw) nl = Math.min(x, R - MIN); if (he) nr = Math.max(x, L + MIN)
+  if (hn) nt = Math.min(y, B - MIN); if (hs) nb = Math.max(y, T + MIN)
+  let w = nr - nl, hh = nb - nt
+  if (!k) return { x: nl, y: nt, width: w, height: hh }
+  if ((hw || he) && (hn || hs)) {            // 角：在拖出的框里收成比例，对角那一角不动
+    if (w / hh > k) w = hh * k; else hh = w / k
+    return { x: hw ? R - w : L, y: hn ? B - hh : T, width: w, height: hh }
+  }
+  if (hw || he) {                            // 左右边：宽定，高跟着变，竖直方向以原中心居中
+    const cy = (T + B) / 2, maxH = 2 * Math.min(cy, H - cy)
+    hh = w / k; if (hh > maxH) { hh = maxH; w = hh * k }
+    return { x: hw ? R - w : L, y: cy - hh / 2, width: w, height: hh }
+  }
+  const cx = (L + R) / 2, maxW = 2 * Math.min(cx, W - cx)   // 上下边：高定，宽跟着变，水平方向居中
+  w = hh * k; if (w > maxW) { w = maxW; hh = w / k }
+  return { x: cx - w / 2, y: hn ? B - hh : T, width: w, height: hh }
+}
+let rz = null
+
+function inside(x, y) { return r && x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height }
+
+addEventListener('mousedown', (e) => {
+  if (!cfg || state === 'leaving') return
+  if (e.target === textEd) return
+  if (closeMenu()) return   // 菜单开着：点别处只收菜单，不重新框选
+  if (cfg.draw && drawMouseDown(e)) return
+  if (e.button === 2) {
+    // 右键：有选区先撤掉选区，没有就退出
+    if (r) { r = null; unfix(); cand = null; updateCand(e.clientX, e.clientY) } else cancel()
+    return
+  }
+  if (e.button !== 0) return
+  if (state === 'fixed') {
+    const h = hitHandle(e.clientX, e.clientY)
+    if (h) { state = 'resize'; rz = { h, o: { ...r } }; body.classList.remove('fixed'); return }
+  }
+  if (state === 'fixed' && inside(e.clientX, e.clientY)) {
+    state = 'move'; grab = { dx: e.clientX - r.x, dy: e.clientY - r.y }
+    body.classList.remove('fixed')
+    return
+  }
+  // 先记为 press：松手时没拖动 = 选中鼠标下识别到的窗口；拖出 4px 才算手动框选
+  unfix()
+  state = 'press'; ax = e.clientX; ay = e.clientY
+  r = null
+})
+addEventListener('mousemove', (e) => {
+  if (state === 'draw') { drawMouseMove(e); return }
+  if (state === 'resize') { r = resizeRect(rz.h, e.clientX, e.clientY, rz.o); draw(); return }
+  if (state === 'fixed' && cfg && cfg.resize) { const h = hitHandle(e.clientX, e.clientY); body.style.cursor = h ? CURSORS[h] : inside(e.clientX, e.clientY) ? 'move' : '' }
+  if (state === 'press' && Math.hypot(e.clientX - ax, e.clientY - ay) > 4) state = 'drag'
+  if (state === 'drag') { cand = null; r = dragRect(e.clientX, e.clientY); draw() }
+  else if (state === 'idle' && !r && candArmed) {
+    if (!cand && startCur && Math.hypot(e.clientX - startCur.x, e.clientY - startCur.y) < 3) return
+    updateCand(e.clientX, e.clientY)
+  }
+  else if (state === 'move') {
+    r.x = Math.max(0, Math.min(innerWidth - r.width, e.clientX - grab.dx))
+    r.y = Math.max(0, Math.min(innerHeight - r.height, e.clientY - grab.dy))
+    draw()
+  }
+})
+addEventListener('mouseup', (e) => {
+  if (e.button !== 0) return
+  if (state === 'draw') { drawMouseUp(e); return }
+  if (state === 'press') {
+    r = fitRatio({ ...candAt(ax, ay) }); cand = null; draw()
+    fix()
+  } else if (state === 'drag') {
+    r = dragRect(e.clientX, e.clientY); draw()
+    if (r.width < 4 || r.height < 4) { r = null; state = 'idle'; updateCand(e.clientX, e.clientY); return }
+    fix()
+  } else if (state === 'move' || state === 'resize') fix()
+})
+addEventListener('contextmenu', (e) => e.preventDefault())
+addEventListener('keydown', (e) => {
+  if (e.target === textEd) return   // 输入框自己处理（Enter 提交、Esc 放弃）
+  if (cfg && cfg.draw && e.ctrlKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); undo(); return }
+  if (e.key === 'Escape') cancel()
+  else if (r && cfg && cfg.buttons.some((b) => b.key && keyMatch(b.key, e))) {
+    e.preventDefault()
+    if (state !== 'leaving') choose(cfg.buttons.find((b) => b.key && keyMatch(b.key, e)))
+  }
+  else if (e.key === 'Enter' && cfg && cfg.buttons.length) {
+    if (!r && cand) { r = fitRatio({ ...cand }); cand = null; draw() }
+    else if (!r && cfg.enterAll) { r = fitRatio({ x: 0, y: 0, width: innerWidth, height: innerHeight }); draw() }
+    if (r && r.width >= 4) choose(mainBtn())
+  }
+})
+
+// ---- 画面比例：按钮 ratios: ['16:9', ...]，ratio = 当前值（'' = 自由）----
+// 选了比例：拖框时选区锁这个比例；已有选区立刻按比例收（居中取最大）；回车整屏 / 点选窗口也按比例取。
+function curRatioBtn() { return cfg && cfg.buttons.find((b) => b.ratios) }
+function curRatio() {
+  const b = curRatioBtn()
+  const m = b && /^(\d+):(\d+)$/.exec(b.ratio || '')
+  return m ? +m[1] / +m[2] : 0
+}
+// 把矩形按比例收进去（居中、取最大）；没选比例原样返回
+function fitRatio(q) {
+  const k = curRatio()
+  if (!k || !q) return q
+  let w = q.width, h = q.height
+  if (w / h > k) w = h * k; else h = w / k
+  return { x: q.x + (q.width - w) / 2, y: q.y + (q.height - h) / 2, width: w, height: h }
+}
+// 顶部比例条：自由 + 各比例各一个小芯片（带按比例画的小框），点一下 = setRatio
+const dockChips = []
+function buildDock(b) {
+  b.ratio = b.ratio || ''
+  const dock = $('dock')
+  const lab = document.createElement('span')
+  lab.className = 'dl'; lab.textContent = '画面比例'
+  dock.appendChild(lab)
+  for (const v of ['', ...b.ratios]) {
+    const el = document.createElement('button')
+    el.className = 'rc' + (v ? '' : ' free')
+    el.dataset.v = v
+    const m = /^(\d+):(\d+)$/.exec(v)
+    const k = m ? +m[1] / +m[2] : 1.25, big = 15
+    const iw = k >= 1 ? big : big * k, ih = k >= 1 ? big / k : big
+    el.innerHTML = `<i style="width:${iw.toFixed(1)}px;height:${ih.toFixed(1)}px"></i><span></span>`
+    el.lastChild.textContent = v || '自由'
+    el.title = v ? `锁定 ${v}：拖框、拉边角都保持这个比例` : '想框多大框多大'
+    el.addEventListener('mousedown', (e) => e.stopPropagation())
+    el.addEventListener('click', (e) => { e.stopPropagation(); setRatio(b, v) })
+    dock.appendChild(el)
+    dockChips.push(el)
+  }
+  body.classList.add('has-dock')
+  syncDock(b)
+}
+function syncDock(b) { for (const el of dockChips) el.classList.toggle('cur', el.dataset.v === b.ratio) }
+function setRatio(b, v) {
+  b.ratio = v; syncDock(b)
+  if (r && state === 'fixed') {      // 已经框好了：立刻按新比例收（居中取最大），之后还能拉边角微调
+    r = fitRatio(r); draw()
+    bar.style.display = 'flex'; placeBar(); bar.style.display = ''
+  }
+}
+function ratioStates() {
+  const o = {}
+  for (const b of cfg.buttons) if (b.ratios) o[b.id] = b.ratio || ''
+  return o
+}
+
+// ---- 选设备：按钮 devices: 'audioinput'，device = 当前选中的设备名（'' = 系统默认）----
+// 设备 id 每个 session 加盐不同，所以只交回设备名，由录音那边按名字再找一次。
+async function listDevices(kind) {
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices()
+    const list = all.filter((d) => d.kind === kind)
+    const def = list.find((d) => d.deviceId === 'default')
+    return {
+      defLabel: def ? def.label.replace(/^(Default|默认)\s*-\s*/i, '') : '',
+      items: list.filter((d) => d.deviceId !== 'default' && d.deviceId !== 'communications' && d.label).map((d) => d.label),
+    }
+  } catch { return { defLabel: '', items: [] } }
+}
+function addDeviceMenu(b, el, slot) {
+  b.device = b.device || ''
+  const caret = document.createElement('i')
+  caret.className = 'caret'
+  caret.innerHTML = ICONS.chev
+  caret.title = '选择麦克风'
+  el.appendChild(caret)
+  const menu = document.createElement('div')
+  menu.className = 'menu al-left'
+  menu.innerHTML = '<div class="menu-in"></div>'
+  menu.addEventListener('mousedown', (e) => e.stopPropagation())
+  slot.appendChild(menu)
+  // 先查一遍：记住的设备拔掉了就退回系统默认；按钮提示写上当前设备
+  listDevices(b.devices).then((d) => {
+    if (b.device && !d.items.includes(b.device)) b.device = ''
+    el.title = '当前：' + (b.device || '系统默认' + (d.defLabel ? `（${d.defLabel}）` : '')) + ' · 点 ▾ 换设备'
+  })
+}
+async function openDeviceMenu(b, el, slot) {
+  if (openSlot === slot) { closeMenu(); return }
+  const d = await listDevices(b.devices)
+  const inner = slot.querySelector('.menu-in')
+  inner.textContent = ''
+  const rows = [{ v: '', label: '系统默认' + (d.defLabel ? `（${d.defLabel}）` : '') }, ...d.items.map((x) => ({ v: x, label: x }))]
+  if (b.device && !d.items.includes(b.device)) b.device = ''
+  for (const row of rows) {
+    const mi = document.createElement('button')
+    mi.className = 'mi dev' + (row.v === b.device ? ' cur' : '')
+    mi.innerHTML = ICONS.check + '<span></span>'
+    mi.lastChild.textContent = row.label
+    mi.title = row.label
+    mi.addEventListener('mousedown', (e) => e.stopPropagation())
+    mi.addEventListener('click', (e) => {
+      e.stopPropagation()
+      b.device = row.v
+      // 选了设备就是要录它：顺手把开关打开
+      if (b.toggle && !b.on) { b.on = true; el.classList.add('on') }
+      el.title = '当前：' + row.label + ' · 点 ▾ 换设备'
+      closeMenu()
+    })
+    inner.appendChild(mi)
+  }
+  const note = document.createElement('div')
+  note.className = 'menu-note'
+  note.textContent = '蓝牙耳机（如 AirPods）的麦克风一开，耳机会切到通话模式，电脑声音会变得发闷发糙；要录好音质，换有线或独立麦克风。'
+  inner.appendChild(note)
+  toggleMenu(slot)
+}
+
+// 开关按钮此刻的开/关：{ id: bool }
+function toggleStates() {
+  const o = {}
+  for (const b of cfg.buttons) if (b.toggle) o[b.id] = !!b.on
+  return o
+}
+// 选设备按钮此刻选的设备名：{ id: label }（'' = 系统默认）
+function deviceStates() {
+  const o = {}
+  for (const b of cfg.buttons) if (b.devices) o[b.id] = b.device || ''
+  return o
+}
+
+function choose(b) {
+  if (!r || state === 'leaving' || b.toggle) return
+  if (editing) endText(true)
+  // 画过东西：合成好的图跟着 done 一起交出去（调用方用它代替自己 crop）
+  annotated = cfg.draw && shapes.length ? compose() : null
+  state = 'leaving'
+  body.classList.add('leaving')
+  const rect = { x: r.x, y: r.y, width: r.width, height: r.height }
+  if (b.anim === 'flash') {
+    sel.classList.add('flashing')
+    body.classList.add('closing')
+    if (b.toast) { toast.textContent = b.toast; toast.classList.add('show') }
+    setTimeout(() => window.picker.done({ action: b.id, rect, annotated, toggles: toggleStates(), devices: deviceStates(), ratios: ratioStates() }), b.toast ? 420 : 280)
+  } else if (b.anim === 'lift') {
+    sel.classList.add('lifting'); body.classList.add('lifted')
+    setTimeout(() => window.picker.done({ action: b.id, rect, annotated, toggles: toggleStates(), devices: deviceStates(), ratios: ratioStates() }), 230)
+  } else {
+    // 另存为 / 查看历史这类：压暗层淡掉再收，不突兀
+    body.classList.add('closing')
+    setTimeout(() => window.picker.done({ action: b.id, rect, annotated, toggles: toggleStates(), devices: deviceStates(), ratios: ratioStates() }), 200)
+  }
+}
+
+// ================= 画图（cfg.draw） =================
+// 形状存 DIP 坐标（和选区同一套），画到物理分辨率的 #ink 上（ctx 按 kk 缩放），只在选区里显示。
+// 画过东西后选区锁住：不能再拖动 / 重新框选（不然画的内容和底下的图就错开了），撤销到空才解锁。
+const ink = $('ink'), textEd = $('textEd')
+const TOOL_ICONS = {
+  rect: '<svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1.5"/></svg>',
+  ellipse: '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></svg>',
+  arrow: '<svg viewBox="0 0 24 24"><path d="M5 19L19 5M10 5h9v9"/></svg>',
+  pen: '<svg viewBox="0 0 24 24"><path d="M4 20c3-1 4-4 7-7l5-5a2.1 2.1 0 0 1 3 3l-5 5c-3 3-6 4-7 7"/><path d="M14 7l3 3"/></svg>',
+  text: '<svg viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg>',
+  undo: '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>',
+}
+const TOOL_TIPS = { rect: '矩形（Shift 正方形）', ellipse: '圆圈（Shift 正圆）', arrow: '箭头', pen: '画笔', text: '文字（Enter 完成，Shift+Enter 换行）' }
+const COLORS = ['#ff3b30', '#ffcc00', '#34c759', '#0a84ff', '#ffffff', '#1c1c1e']
+const WIDTHS = [2, 4, 7], FONTS = [16, 22, 32]
+let tool = null, color = COLORS[0], sizeIdx = 1
+let shapes = [], draft = null, editing = null, annotated = null
+let ictx = null, kk = 1
+
+function buildTools() {
+  ink.width = cfg.w; ink.height = cfg.h
+  ictx = ink.getContext('2d')
+  kk = cfg.w / innerWidth
+  const g = document.createElement('div')
+  g.className = 'tools'
+  const mk = (cls, html, title, on) => {
+    const b = document.createElement('button')
+    b.className = cls; b.innerHTML = html
+    if (title) b.title = title
+    b.addEventListener('mousedown', (e) => e.stopPropagation())
+    b.addEventListener('click', (e) => { e.stopPropagation(); on(b) })
+    g.appendChild(b)
+    return b
+  }
+  const sep = () => g.appendChild(Object.assign(document.createElement('div'), { className: 'sep' }))
+  for (const t of ['rect', 'ellipse', 'arrow', 'pen', 'text']) {
+    mk('tb', TOOL_ICONS[t], TOOL_TIPS[t], () => setTool(tool === t ? null : t)).dataset.tool = t
+  }
+  sep()
+  for (const c of COLORS) {
+    const b = mk('sw' + (c === color ? ' on' : ''), '', '', () => {
+      color = c
+      for (const x of g.querySelectorAll('.sw')) x.classList.toggle('on', x === b)
+      if (editing) { textEd.style.color = c; editing.color = c }
+    })
+    b.style.background = c
+  }
+  sep()
+  WIDTHS.forEach((w, i) => {
+    const b = mk('sz' + (i === sizeIdx ? ' on' : ''), `<i style="width:${w + 3}px;height:${w + 3}px"></i>`,
+      ['细', '中', '粗'][i] + '（文字' + ['小', '中', '大'][i] + '）', () => {
+        sizeIdx = i
+        for (const x of g.querySelectorAll('.sz')) x.classList.toggle('on', x === b)
+        if (editing) { editing.fs = FONTS[i]; textEd.style.fontSize = FONTS[i] + 'px'; fitText() }
+      })
+  })
+  sep()
+  mk('tb undo', TOOL_ICONS.undo, '撤销（Ctrl+Z）', () => undo()).disabled = true
+  bar.insertBefore(g, bar.firstChild)
+}
+
+function setTool(t) {
+  if (editing) endText(true)
+  tool = t
+  for (const b of bar.querySelectorAll('.tb[data-tool]')) b.classList.toggle('on', b.dataset.tool === t)
+  body.classList.toggle('tool', !!t && t !== 'text')
+  body.classList.toggle('tool-text', t === 'text')
+}
+
+function syncUndo() {
+  const u = bar.querySelector('.tb.undo')
+  if (u) u.disabled = !shapes.length
+}
+function undo() {
+  if (editing) { endText(false); return }
+  if (!shapes.length) return
+  shapes.pop(); redraw(); syncUndo()
+}
+
+// 返回 true = 这次按下归画图处理了
+function drawMouseDown(e) {
+  if (state !== 'fixed') return false
+  const x = e.clientX, y = e.clientY
+  if (e.button === 2) {
+    // 右键：先收起文字 / 工具；画过东西时不撤选区（免得辛苦画的没了）
+    if (editing) { endText(true); return true }
+    if (tool) { setTool(null); return true }
+    return shapes.length > 0
+  }
+  if (e.button !== 0) return false
+  if (editing) {
+    endText(true)
+    if (tool === 'text' && inside(x, y)) { e.preventDefault(); startText(x, y) }
+    return true
+  }
+  const ht = inside(x, y) ? hitText(x, y) : null
+  if (ht) {
+    e.preventDefault()
+    state = 'draw'; moving = { s: ht, dx: x - ht.x, dy: y - ht.y }
+    return true
+  }
+  if (tool && inside(x, y)) {
+    e.preventDefault()
+    if (tool === 'text') { startText(x, y); return true }
+    state = 'draw'
+    draft = { type: tool, color, w: WIDTHS[sizeIdx], pts: [[x, y]], x0: x, y0: y, x1: x, y1: y }
+    return true
+  }
+  // 画过东西后选区锁住：里外都不再拖动 / 重框
+  return shapes.length > 0
+}
+const clampX = (x) => Math.max(r.x, Math.min(r.x + r.width, x))
+const clampY = (y) => Math.max(r.y, Math.min(r.y + r.height, y))
+function drawMouseMove(e) {
+  if (moving) {
+    const b = textBox(moving.s)
+    moving.s.x = Math.max(r.x, Math.min(r.x + r.width - b.w, e.clientX - moving.dx))
+    moving.s.y = Math.max(r.y, Math.min(r.y + r.height - b.h, e.clientY - moving.dy))
+    redraw()
+    return
+  }
+  if (!draft) return
+  const x = clampX(e.clientX), y = clampY(e.clientY)
+  if (draft.type === 'pen') draft.pts.push([x, y])
+  else {
+    draft.x1 = x; draft.y1 = y
+    if (e.shiftKey && (draft.type === 'ellipse' || draft.type === 'rect')) {
+      const d = Math.max(Math.abs(x - draft.x0), Math.abs(y - draft.y0))
+      draft.x1 = draft.x0 + (x >= draft.x0 ? d : -d); draft.y1 = draft.y0 + (y >= draft.y0 ? d : -d)
+    }
+  }
+  redraw()
+}
+function drawMouseUp() {
+  if (moving) { moving = null; state = 'fixed'; return }
+  const d = draft
+  draft = null
+  state = 'fixed'
+  if (!d) return
+  const tiny = d.type === 'pen' ? d.pts.length < 2 : Math.hypot(d.x1 - d.x0, d.y1 - d.y0) < 4
+  if (!tiny) shapes.push(d)
+  redraw(); syncUndo()
+}
+
+function redraw() {
+  if (!ictx) return
+  ictx.setTransform(1, 0, 0, 1, 0, 0)
+  ictx.clearRect(0, 0, ink.width, ink.height)
+  if (!r) return
+  ictx.setTransform(kk, 0, 0, kk, 0, 0)
+  ictx.save()
+  ictx.beginPath(); ictx.rect(r.x, r.y, r.width, r.height); ictx.clip()
+  for (const s of shapes) paint(ictx, s)
+  if (draft) paint(ictx, draft)
+  ictx.restore()
+}
+
+function paint(c, s) {
+  c.save()
+  c.strokeStyle = c.fillStyle = s.color
+  c.lineWidth = s.w; c.lineCap = 'round'; c.lineJoin = 'round'
+  if (s.type === 'rect') {
+    c.strokeRect(Math.min(s.x0, s.x1), Math.min(s.y0, s.y1), Math.abs(s.x1 - s.x0), Math.abs(s.y1 - s.y0))
+  } else if (s.type === 'ellipse') {
+    c.beginPath()
+    c.ellipse((s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2, Math.abs(s.x1 - s.x0) / 2, Math.abs(s.y1 - s.y0) / 2, 0, 0, Math.PI * 2)
+    c.stroke()
+  } else if (s.type === 'arrow') {
+    // 箭头头部按线宽放大；杆子只画到头部底边，线头不会从尖上戳出来
+    const dx = s.x1 - s.x0, dy = s.y1 - s.y0, len = Math.hypot(dx, dy) || 1
+    const head = Math.min(len * 0.6, 10 + s.w * 3.2), half = head * 0.55
+    const ux = dx / len, uy = dy / len
+    const bx = s.x1 - ux * head, by = s.y1 - uy * head
+    c.beginPath(); c.moveTo(s.x0, s.y0); c.lineTo(bx + ux, by + uy); c.stroke()
+    c.beginPath()
+    c.moveTo(s.x1, s.y1)
+    c.lineTo(bx - uy * half, by + ux * half)
+    c.lineTo(bx + uy * half, by - ux * half)
+    c.closePath(); c.fill()
+  } else if (s.type === 'pen') {
+    const p = s.pts
+    c.beginPath(); c.moveTo(p[0][0], p[0][1])
+    // 相邻点的中点做二次曲线，比折线顺滑
+    for (let i = 1; i < p.length - 1; i++) c.quadraticCurveTo(p[i][0], p[i][1], (p[i][0] + p[i + 1][0]) / 2, (p[i][1] + p[i + 1][1]) / 2)
+    c.lineTo(p[p.length - 1][0], p[p.length - 1][1])
+    c.stroke()
+  } else if (s.type === 'text') {
+    c.font = `600 ${s.fs}px "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif`
+    c.textBaseline = 'middle'
+    const lh = s.fs * 1.3
+    // 和输入框里看到的位置对齐：框边 1.5px + padding 2px/3px，每行行高 1.3、字在行中间
+    s.text.split('\n').forEach((ln, i) => c.fillText(ln, s.x + 4.5, s.y + 3.5 + i * lh + lh / 2))
+  }
+  c.restore()
+}
+
+// ---- 文字 ----
+function startText(x, y) {
+  editing = { type: 'text', x, y, color, fs: FONTS[sizeIdx] }
+  Object.assign(textEd.style, { display: 'block', left: x + 'px', top: y + 'px', color, fontSize: editing.fs + 'px' })
+  textEd.value = ''
+  fitText()
+  textEd.focus()   // 按下时已 preventDefault，焦点不会被抢回去；立即拿焦点，第一个字不丢
+}
+function fitText() {
+  if (!editing) return
+  textEd.style.width = '40px'; textEd.style.height = 'auto'
+  const maxW = Math.max(40, r.x + r.width - editing.x)
+  textEd.style.width = Math.min(maxW, Math.max(40, textEd.scrollWidth + 8)) + 'px'
+  textEd.style.height = textEd.scrollHeight + 'px'
+}
+function endText(keep) {
+  const e = editing
+  if (!e) return
+  editing = null
+  const text = textEd.value.replace(/\s+$/, '')
+  textEd.style.display = 'none'
+  textEd.blur()
+  if (keep && text) { shapes.push({ ...e, text }); redraw(); syncUndo() }
+}
+textEd.addEventListener('input', fitText)
+textEd.addEventListener('keydown', (e) => {
+  e.stopPropagation()
+  if (e.isComposing) return
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); endText(true) }   // Shift+Enter 换行
+  else if (e.key === 'Escape') { e.preventDefault(); endText(false) }
+})
+// 还在输入时也能拖：在输入框上按住拖出 4px 就挪整个输入框（不再是框选里面的字）；只点一下照旧放光标
+let edDrag = null
+textEd.addEventListener('mousedown', (e) => {
+  e.stopPropagation()
+  if (e.button === 0 && editing) edDrag = { sx: e.clientX, sy: e.clientY, x0: editing.x, y0: editing.y, on: false }
+})
+addEventListener('mousemove', (e) => {
+  if (!edDrag || !editing) return
+  if (!edDrag.on) {
+    if (Math.hypot(e.clientX - edDrag.sx, e.clientY - edDrag.sy) <= 4) return
+    edDrag.on = true
+    textEd.style.cursor = 'move'
+  }
+  const n = textEd.value.length
+  textEd.setSelectionRange(n, n)
+  editing.x = Math.max(r.x, Math.min(r.x + r.width - 40, edDrag.x0 + e.clientX - edDrag.sx))
+  editing.y = Math.max(r.y, Math.min(r.y + r.height - textEd.offsetHeight, edDrag.y0 + e.clientY - edDrag.sy))
+  textEd.style.left = editing.x + 'px'; textEd.style.top = editing.y + 'px'
+  fitText()
+})
+addEventListener('mouseup', () => {
+  if (!edDrag) return
+  const was = edDrag.on
+  edDrag = null
+  textEd.style.cursor = ''
+  if (!editing || !was) return
+  // 拖的时候输入框自己也在扩选区，松手后放回末尾，免得接着打字把字替换掉
+  textEd.focus()
+  setTimeout(() => { const n = textEd.value.length; textEd.setSelectionRange(n, n) }, 0)
+})
+
+// 滚轮缩放文字：正在输入的文字直接缩放；否则鼠标压在哪段已写好的文字上就缩放哪段（后写的优先）
+function textBox(s) {
+  ictx.save()
+  ictx.font = `600 ${s.fs}px "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif`
+  const lines = s.text.split('\n')
+  const w = Math.max(...lines.map((ln) => ictx.measureText(ln).width)) + 9
+  ictx.restore()
+  return { x: s.x, y: s.y, w, h: lines.length * s.fs * 1.3 + 7 }
+}
+addEventListener('wheel', (e) => {
+  if (!cfg || !cfg.draw || state !== 'fixed' || !r) return
+  const f = e.deltaY < 0 ? 1.08 : 1 / 1.08
+  const nf = (v) => Math.max(10, Math.min(200, Math.round(v * f * 2) / 2))
+  if (editing) {
+    e.preventDefault()
+    editing.fs = nf(editing.fs); textEd.style.fontSize = editing.fs + 'px'; fitText()
+    return
+  }
+  const s = hitText(e.clientX, e.clientY)
+  if (s) { e.preventDefault(); s.fs = nf(s.fs); redraw() }
+}, { passive: false })
+function hitText(x, y) {
+  for (let i = shapes.length - 1; i >= 0; i--) {
+    const s = shapes[i]
+    if (s.type !== 'text') continue
+    const b = textBox(s)
+    if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return s
+  }
+  return null
+}
+// 拖动已写好的文字：按在文字上拖
+let moving = null
+addEventListener('mousemove', (e) => {
+  if (!cfg || !cfg.draw || !r) return
+  if (state === 'fixed' && !editing) body.style.cursor = hitText(e.clientX, e.clientY) ? 'move' : ''
+})
+
+// 合成：选区那块截图 + 画的内容，物理像素，和主进程 crop 的 phys 算法一致
+function compose() {
+  const x = Math.round(r.x * kk), y = Math.round(r.y * kk)
+  const w = Math.min(Math.max(1, Math.round(r.width * kk)), cfg.w - x)
+  const h = Math.min(Math.max(1, Math.round(r.height * kk)), cfg.h - y)
+  const out = document.createElement('canvas')
+  out.width = w; out.height = h
+  const c = out.getContext('2d')
+  c.drawImage(cv, x, y, w, h, 0, 0, w, h)
+  c.drawImage(ink, x, y, w, h, 0, 0, w, h)
+  return out.toDataURL('image/png')
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,68 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+  body { display: flex; justify-content: center; align-items: flex-start; padding-top: 8px; box-sizing: border-box; }
+  .n {
+    display: inline-flex; align-items: center; gap: 10px;
+    height: 44px; padding: 0 20px 0 12px; border-radius: 999px;
+    font: 600 14px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #f4f7fc; white-space: nowrap;
+    background: rgba(22,26,36,0.86); backdrop-filter: blur(16px) saturate(1.4);
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,0.22),
+      inset 0 -2px 4px rgba(0,0,0,0.25),
+      inset 0 0 0 1px rgba(255,255,255,0.10),
+      0 8px 22px rgba(0,0,0,0.38);
+    opacity: 0; transform: translateY(-46px) scale(.82);
+  }
+  body.in .n { animation: drop .6s cubic-bezier(.3,1.45,.5,1) both; }
+  body.in.leave .n { animation: up .5s cubic-bezier(.45,0,.8,.45) both; }
+  @keyframes drop {
+    0%   { opacity: 0; transform: translateY(-46px) scale(.82); }
+    60%  { opacity: 1; }
+    100% { opacity: 1; transform: none; }
+  }
+  @keyframes up {
+    0%   { opacity: 1; transform: none; }
+    100% { opacity: 0; transform: translateY(-44px) scale(.9); }
+  }
+
+  /* 左边绿色圆点：先弹出来，再画勾 */
+  .ok {
+    width: 26px; height: 26px; border-radius: 50%; flex: none;
+    background: rgba(52,190,120,0.95); box-shadow: 0 0 0 0 rgba(52,190,120,0.55);
+    display: grid; place-items: center;
+    transform: scale(0);
+  }
+  body.in .ok {
+    animation: pop .4s .18s cubic-bezier(.3,1.6,.5,1) both, ring .9s .34s ease-out both;
+  }
+  @keyframes pop { from { transform: scale(0); } to { transform: scale(1); } }
+  @keyframes ring { from { box-shadow: 0 0 0 0 rgba(52,190,120,0.55); } to { box-shadow: 0 0 0 12px rgba(52,190,120,0); } }
+  .ok svg { width: 16px; height: 16px; fill: none; stroke: #fff; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+  .ok path { stroke-dasharray: 20; stroke-dashoffset: 20; }
+  body.in .ok path { animation: tick .32s .42s ease-out forwards; }
+  @keyframes tick { to { stroke-dashoffset: 0; } }
+
+  /* 关闭：灰色圆点 + 两笔画叉 */
+  body.off .ok { background: rgba(130,138,154,0.95); }
+  body.off.in .ok { animation: pop .4s .18s cubic-bezier(.3,1.6,.5,1) both, ringOff .9s .34s ease-out both; }
+  @keyframes ringOff { from { box-shadow: 0 0 0 0 rgba(150,158,174,0.5); } to { box-shadow: 0 0 0 12px rgba(150,158,174,0); } }
+  .ok .x { display: none; }
+  body.off .ok .v { display: none; }
+  body.off .ok .x { display: inline; }
+  .ok .x path { stroke-dasharray: 14; stroke-dashoffset: 14; }
+  body.in .ok .x path:nth-child(2) { animation-delay: .58s; }
+</style>
+</head>
+<body>
+<div class="n"><span class="ok"><svg class="v" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><svg class="x" viewBox="0 0 24 24"><path d="M7.5 7.5l9 9"/><path d="M16.5 7.5l-9 9"/></svg></span><span id="t"></span></div>
+<script>
+const q = new URLSearchParams(location.search)
+document.getElementById('t').textContent = q.get('text') || '已复制到剪贴板'
+if (q.get('icon') === 'off') document.body.classList.add('off')
+</script>
+</body>
+</html>

@@ -1,0 +1,74 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+  .t {
+    position: absolute; inset: 6px; border-radius: 16px; padding: 12px 40px 12px 16px;
+    display: flex; flex-direction: column; justify-content: center; gap: 4px;
+    font-family: "Segoe UI", system-ui, sans-serif; color: #f4f7fc;
+    background: rgba(22,26,36,0.84); backdrop-filter: blur(16px);
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,0.22),
+      inset 0 -2px 4px rgba(0,0,0,0.25),
+      inset 0 0 0 1px rgba(255,255,255,0.10);
+    animation: in .36s cubic-bezier(.3,1.25,.5,1) both;
+    transition: background .14s ease;
+  }
+  .t.clickable { cursor: pointer; }
+  .t.clickable:hover { background: rgba(34,40,54,0.9); }
+  body.leave .t { animation: out .2s cubic-bezier(.4,0,1,1) both; }
+  @keyframes in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
+  @keyframes out { to { opacity: 0; transform: translateX(24px); } }
+  .title { font-size: 14px; font-weight: 600; }
+  .body { font-size: 12px; color: rgba(255,255,255,0.62); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 动作按钮（actions）：标题/正文下面一排小胶囊 */
+  .acts { display: none; gap: 8px; margin-top: 6px; }
+  .acts.on { display: flex; }
+  .act {
+    height: 26px; padding: 0 12px; border: 0; border-radius: 999px; cursor: pointer;
+    font: 600 12px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #f4f7fc;
+    background: rgba(255,255,255,0.10); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12);
+    transition: background .14s ease, transform .12s ease;
+  }
+  .act:hover { background: rgba(120,185,255,0.32); }
+  .act:active { transform: scale(.95); }
+  .act.primary { background: rgba(80,150,255,0.55); }
+  .act.primary:hover { background: rgba(100,170,255,0.72); }
+  .x {
+    position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border: 0; border-radius: 8px;
+    background: transparent; color: rgba(255,255,255,0.55); font-size: 14px; cursor: pointer;
+  }
+  .x:hover { background: rgba(255,255,255,0.12); color: #fff; }
+</style>
+</head>
+<body>
+<div class="t" id="t"><div class="title" id="title"></div><div class="body" id="body"></div>
+<div class="acts" id="acts"></div>
+<button class="x" id="x">✕</button></div>
+<script>
+const t = document.getElementById('t')
+window.toast.onSet((d) => {
+  if (d.title != null) document.getElementById('title').textContent = d.title
+  document.getElementById('body').textContent = d.body || ''
+  t.classList.toggle('clickable', !!d.clickable)
+  if (d.actions) {
+    const box = document.getElementById('acts')
+    box.textContent = ''
+    d.actions.forEach((a, i) => {
+      const b = document.createElement('button')
+      b.className = 'act' + (i === d.actions.length - 1 ? ' primary' : '')
+      b.textContent = a.label
+      b.addEventListener('click', (e) => { e.stopPropagation(); window.toast.action(a.id) })
+      box.appendChild(b)
+    })
+    box.classList.toggle('on', d.actions.length > 0)
+  }
+})
+window.toast.onLeave(() => document.body.classList.add('leave'))
+t.addEventListener('click', () => { if (t.classList.contains('clickable')) window.toast.click() })
+document.getElementById('x').addEventListener('click', (e) => { e.stopPropagation(); window.toast.close() })
+</script>
+</body>
+</html>

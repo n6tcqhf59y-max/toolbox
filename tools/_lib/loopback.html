@@ -1,0 +1,115 @@
+<!doctype html>
+<html><head><meta charset="utf-8"></head>
+<body>
+<script>
+// AudioWorklet：每个 render quantum（128 帧）交错成 LRLR…，攒够 ~40ms 发一次
+const WORKLET = `
+class Tap extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = new Float32Array(1920 * 2); this.n = 0 }
+  process(inputs) {
+    const inp = inputs[0]
+    const L = inp[0], R = inp[1] || inp[0]
+    const frames = L ? L.length : 128
+    for (let i = 0; i < frames; i++) {
+      this.buf[this.n++] = L ? L[i] : 0
+      this.buf[this.n++] = R ? R[i] : 0
+      if (this.n === this.buf.length) { this.port.postMessage(this.buf.slice(0)); this.n = 0 }
+    }
+    return true
+  }
+}
+registerProcessor('tap', Tap)`
+
+;(async () => {
+  // ?mic=1：再用 getUserMedia 拿默认麦克风，和系统声音在同一个 AudioContext 里混成一路。
+  // 两路各自失败不要紧，只要有一路成功就算 ok；都失败才 reject。
+  const q = new URLSearchParams(location.search)
+  const wantMic = q.get('mic') === '1', micLabel = q.get('micLabel') || ''
+  // micMix=0：麦克风只量音量给控制条画动画、不混进输出（录音由 ffmpeg 用 dshow 直接录，见 recorder.js）。
+  //   之后可以用 lb.onMicMix(true) 再接进来（dshow 里找不到这个设备时的退路）。
+  let micMix = q.get('micMix') !== '0'
+  const st = { ok: false, sys: false, mic: false }
+  try {
+    const ac = new AudioContext({ sampleRate: 48000 })
+    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }))
+    await ac.audioWorklet.addModule(url)
+    const tap = new AudioWorkletNode(ac, 'tap', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 2, channelCountMode: 'explicit' })
+    tap.port.onmessage = (e) => window.lb.chunk(e.data.buffer)
+    // 混音入口。录麦克风时两路相加可能超过 1.0，进 AAC 被硬削顶就是"咔咔"声 → 中间垫一个限幅器（-3dB 以上压住）
+    let mixIn = tap
+    if (wantMic) {
+      const lim = ac.createDynamicsCompressor()
+      lim.threshold.value = -3; lim.knee.value = 3; lim.ratio.value = 20
+      lim.attack.value = 0.002; lim.release.value = 0.12
+      lim.connect(tap)
+      mixIn = lim
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
+      for (const t of stream.getVideoTracks()) t.stop()
+      if (!stream.getAudioTracks().length) throw new Error('没有拿到系统声音轨道')
+      ac.createMediaStreamSource(stream).connect(mixIn)
+      st.sys = true
+    } catch (e) { st.sysError = e.message }
+
+    if (wantMic) {
+      try {
+        // 录原声：三样处理全关。
+        //   自动增益会在开头几秒慢慢把增益往上拉，拉高后人声削顶、和降噪一起出"咔咔"声（用户实测：前三四秒正常后面咔咔）；
+        //   降噪会把间隙整段抹成纯 0；回声消除只消得掉 Chromium 自己放的声音，对录屏没用。
+        // 指定了设备名就按名字找（设备 id 每个 session 不同，名字才通用）；找不到退回系统默认
+        const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+        if (micLabel) {
+          const dev = (await navigator.mediaDevices.enumerateDevices())
+            .find((d) => d.kind === 'audioinput' && d.label === micLabel && d.deviceId !== 'default' && d.deviceId !== 'communications')
+          if (dev) audio.deviceId = { exact: dev.deviceId }
+          else st.micNote = `没找到「${micLabel}」，用了系统默认`
+        }
+        const ms = await navigator.mediaDevices.getUserMedia({ audio })
+        const msrc = ac.createMediaStreamSource(ms)
+        // 单声道麦克风接到 channelCount 2 的节点上，按 speakers 规则自动复制到左右两声道
+        // 80Hz 高通：去掉直流和超低频（ToDesk 虚拟麦克风就在 15Hz 以下来回摆、幅度接近满格，听不见却会把混音顶爆）
+        const hp = ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 80; hp.Q.value = 0.707
+        const mg = ac.createGain(); mg.gain.value = micMix ? 1 : 0
+        window.lb.onMicMix((on) => { mg.gain.value = on ? 1 : 0 })
+        msrc.connect(hp); hp.connect(mg); mg.connect(mixIn)
+        st.mic = true
+        st.micName = ms.getAudioTracks()[0]?.label || ''
+        // 音量 + 频谱：只量麦克风这一路，~30 次/秒报给控制条画声波
+        //   pk = 峰值；bands = 80Hz~5kHz 按对数分 16 段，每段 0~1（-85dB ~ -25dB）
+        const an = ac.createAnalyser(); an.fftSize = 1024; an.smoothingTimeConstant = 0.5
+        an.minDecibels = -85; an.maxDecibels = -25
+        hp.connect(an)
+        const buf = new Float32Array(an.fftSize), fq = new Uint8Array(an.frequencyBinCount)
+        const hz = ac.sampleRate / an.fftSize, NB = 16, edges = []
+        for (let i = 0; i <= NB; i++) edges.push(Math.max(1, Math.round(80 * Math.pow(5000 / 80, i / NB) / hz)))
+        setInterval(() => {
+          an.getFloatTimeDomainData(buf)
+          let pk = 0
+          for (const v of buf) { const a = v < 0 ? -v : v; if (a > pk) pk = a }
+          an.getByteFrequencyData(fq)
+          const bands = []
+          for (let i = 0; i < NB; i++) {
+            let m = 0
+            for (let k = edges[i]; k <= Math.max(edges[i], edges[i + 1] - 1); k++) m = Math.max(m, fq[k])
+            bands.push(Math.round(m / 2.55) / 100)
+          }
+          window.lb.level({ pk, bands })
+        }, 33)
+      } catch (e) { st.micError = e.name === 'NotAllowedError' ? '麦克风权限被拒（Windows 设置 → 隐私 → 麦克风 → 允许桌面应用）' : (e.message || e.name) }
+    }
+
+    if (!st.sys && !st.mic) throw new Error(st.sysError || st.micError || '没有可录的声音')
+    // 接到一个静音的 destination 上，worklet 才会被驱动；不接 ac.destination（否则会把声音再放一遍）
+    const mute = ac.createGain(); mute.gain.value = 0
+    tap.connect(mute); mute.connect(ac.destination)
+    await ac.resume()
+    st.ok = true
+    window.lb.state(st)
+  } catch (e) {
+    window.lb.state({ ...st, ok: false, error: e.message })
+  }
+})()
+</script>
+</body></html>

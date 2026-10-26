@@ -1,0 +1,776 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; cursor: default; }
+  /* 只有输入台（没开「划选屏幕」）：窗口透明，看到的是真屏幕，输入台以外鼠标穿透 */
+  body.desk-only #bg, body.desk-only #veil, body.desk-only #hint, body.desk-only #layer { display: none; }
+  body { font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #eef2f8; }
+  #bg, #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #gl { pointer-events: none; transition: opacity .14s ease; }
+  /* 定住的画面稍微压暗一点，让人知道现在不是真屏幕 */
+  #veil { position: fixed; inset: 0; background: rgba(0,0,0,0.14); pointer-events: none; }
+  body.text { cursor: text; }
+
+  /* 识别出来的每个区域（一个图标名、一段话）：淡淡一层底 + 细边，鼠标移上去亮一点 */
+  .ln {
+    position: absolute; border-radius: 5px; pointer-events: none;
+    background: rgba(120,185,255,0.08); box-shadow: inset 0 0 0 1px rgba(140,196,255,0.38);
+    opacity: 0; animation: lnIn .35s ease-out both;
+  }
+  .ln.hover { background: rgba(120,185,255,0.18); box-shadow: inset 0 0 0 1.5px rgba(160,206,255,0.8); }
+  @keyframes lnIn { from { opacity: 0; } to { opacity: 1; } }
+  .hl { position: absolute; background: rgba(80,150,255,0.38); border-radius: 2px; pointer-events: none; mix-blend-mode: multiply; }
+
+  #hint {
+    position: fixed; top: 22px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 16px; border-radius: 999px; pointer-events: none;
+    font-size: 13px; color: rgba(255,255,255,0.92);
+    background: rgba(20,24,32,0.72);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 0 4px 14px rgba(0,0,0,0.35);
+    animation: hintIn .3s cubic-bezier(.3,1.3,.5,1) both;
+  }
+  @keyframes hintIn { from { opacity: 0; transform: translate(-50%, -8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+  .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.25); border-top-color: #8cc4ff; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  body.ready .spin { display: none; }
+
+  /* ---------- 玻璃块 ----------
+     玻璃本体（折射、模糊、高光）由 #gl 的 shader 画：每帧量 .glass 的矩形、圆角、opacity 传进去。
+     DOM 这层只放文字和按钮，外加一圈投影（外投影只画在盒子外面，不挡 shader）。 */
+  .glass {
+    position: absolute; overflow: hidden; border-radius: 18px; opacity: 1;
+    box-shadow: 0 16px 40px rgba(0,0,0,0.32), 0 2px 8px rgba(0,0,0,0.18);
+    transition: opacity .16s ease;
+  }
+  .glass.sync { transition: opacity .16s ease, height .32s cubic-bezier(.2,1,.3,1); }
+  .glass.gone { opacity: 0; pointer-events: none; }
+  .glass .inner { position: absolute; left: 0; top: 0; opacity: 0; transition: opacity .25s ease, transform .3s cubic-bezier(.2,1,.3,1); transform: translateY(-6px); }
+  .glass.open .inner { opacity: 1; transform: none; }
+  /* 窄长条阶段：一道光从左扫到右 */
+  .glass::after {
+    content: ''; position: absolute; top: 0; bottom: 0; width: 40%; left: -45%; pointer-events: none;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.55), transparent);
+    opacity: 0;
+  }
+  .glass.sweep::after { animation: sweep .55s cubic-bezier(.4,0,.2,1) both; }
+  @keyframes sweep { 0% { left: -45%; opacity: 0; } 20% { opacity: 1; } 100% { left: 105%; opacity: 0; } }
+
+  .head { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px 0 16px; cursor: grab; }
+  .head:active { cursor: grabbing; }
+  .title { font-size: 13.5px; font-weight: 600; letter-spacing: .06em; }
+  .sp { flex: 1; }
+  .icon {
+    width: 28px; height: 28px; border: 0; border-radius: 9px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    background: transparent; color: rgba(255,255,255,0.72); transition: background .14s ease, color .14s ease, transform .1s ease;
+  }
+  .icon:hover { background: rgba(255,255,255,0.14); color: #fff; }
+  .icon:active { transform: scale(.9); }
+  .icon.close:hover { background: rgba(232,68,54,0.85); }
+  .icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .icon.playing { color: #8cc4ff; background: rgba(120,185,255,0.2); }
+  .icon.loading svg { animation: pulse .8s ease-in-out infinite; }
+  .icon.ok { color: #7fe0a8; }
+  @keyframes pulse { 50% { opacity: .35; } }
+
+  /* 输入台 */
+  #desk .inner { width: 380px; }
+  .well {
+    margin: 0 12px; border-radius: 12px; background: rgba(255,255,255,0.07);
+    box-shadow: inset 0 1px 2px rgba(0,0,0,0.3), inset 0 0 0 1px rgba(255,255,255,0.08);
+  }
+  .well:focus-within { box-shadow: inset 0 1px 2px rgba(0,0,0,0.3), inset 0 0 0 1px rgba(120,185,255,0.6); }
+  textarea {
+    display: block; width: 100%; height: 70px; box-sizing: border-box; resize: none; border: 0; outline: 0;
+    background: transparent; color: inherit; padding: 10px 12px; user-select: text;
+    font: 14.5px/1.55 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  }
+  .wbar { display: flex; align-items: center; padding: 0 4px 4px 12px; }
+  textarea::placeholder { color: rgba(255,255,255,0.38); }
+  .out {
+    margin: 10px 12px 0; padding: 2px 4px; min-height: 66px; max-height: 260px; overflow-y: auto;
+    font-size: 15px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; user-select: text; cursor: text;
+  }
+  .out.muted { color: rgba(255,255,255,0.42); }
+  .out.flash { animation: flash .5s ease-out; }
+  @keyframes flash { from { text-shadow: 0 0 12px rgba(140,196,255,0.9); } to { text-shadow: none; } }
+  .bar { display: flex; align-items: center; gap: 2px; padding: 4px 8px 8px 16px; }
+
+  /* 「划选屏幕」开关 */
+  .switch { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 8px; border-radius: 9px; cursor: pointer;
+    font-size: 12px; color: rgba(255,255,255,0.72); transition: background .14s ease, color .14s ease; }
+  .switch:hover { background: rgba(255,255,255,0.1); color: #fff; }
+  .switch .track { position: relative; width: 30px; height: 17px; border-radius: 999px; background: rgba(255,255,255,0.18);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.14); transition: background .2s ease, box-shadow .2s ease; }
+  .switch .knob { position: absolute; left: 2px; top: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.4); transition: transform .22s cubic-bezier(.3,1.4,.5,1); }
+  .switch.on { color: #fff; }
+  .switch.on .track { background: rgba(90,165,255,0.85); box-shadow: inset 0 0 0 1px rgba(160,206,255,0.6); }
+  .switch.on .knob { transform: translateX(13px); }
+  .note { font-size: 11px; color: rgba(255,200,120,0.9); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+  /* 选中文字旁的译文气泡 */
+  .bubble { border-radius: 14px; }
+  /* 原文一行、译文一行，各自右边一个朗读按钮 */
+  .bubble .row { display: flex; align-items: flex-start; gap: 2px; padding: 0 6px 0 14px; }
+  .bubble .row:first-child { padding-top: 8px; }
+  .bubble .row .icon { flex: none; margin-top: 1px; }
+  .bubble .bsrc {
+    flex: 1; min-width: 0; padding-top: 5px; font-size: 12.5px; line-height: 1.5; color: rgba(255,255,255,0.55);
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; user-select: text; cursor: text;
+  }
+  .bubble .bout { flex: 1; min-width: 0; padding: 3px 0 2px; font-size: 15px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; user-select: text; cursor: text; max-height: 320px; overflow-y: auto; }
+  .bubble .bout.muted { color: rgba(255,255,255,0.45); }
+  .bubble .bar { padding: 0 6px 6px 14px; min-height: 28px; }
+
+  body.closing .glass, body.closing #gl { opacity: 0; }
+  ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 3px; }
+</style>
+</head>
+<body class="desk-only">
+<canvas id="bg"></canvas>
+<div id="veil"></div>
+<div id="layer"></div>
+<canvas id="gl"></canvas>
+<div id="ui"></div>
+<div id="hint"><div class="spin"></div><span id="hintText">正在识别文字…</span></div>
+
+<template id="deskTpl">
+  <div class="glass" id="desk">
+    <div class="inner">
+      <div class="head" id="deskHead">
+        <span class="title">翻译</span>
+        <div class="sp"></div>
+        <div class="switch" id="selSw" title="定住屏幕，在上面划选文字翻译（Esc / 右键关闭）"><span>划选屏幕</span><span class="track"><span class="knob"></span></span></div>
+        <button class="icon close" id="close" title="退出 (Esc)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="well">
+        <textarea id="src" placeholder="输入中文译成英文，输入英文译成中文…" spellcheck="false"></textarea>
+        <div class="wbar"><div class="sp"></div><button class="icon" id="speakSrc" title="朗读原文"><svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6L8 10H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg></button></div>
+      </div>
+      <div class="out muted" id="out">译文会显示在这里</div>
+      <div class="bar">
+        <span class="note" id="note"></span><div class="sp"></div>
+        <button class="icon" id="clear" title="清空"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg></button>
+        <button class="icon" id="copy" title="复制译文"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
+        <button class="icon" id="speak" title="朗读译文"><svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6L8 10H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg></button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<template id="bubbleTpl">
+  <div class="glass bubble">
+    <div class="inner">
+      <div class="row"><div class="bsrc"></div><button class="icon b-speak-src" title="朗读原文"><svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6L8 10H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg></button></div>
+      <div class="row"><div class="bout muted">翻译中…</div><button class="icon b-speak" title="朗读译文"><svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6L8 10H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg></button></div>
+      <div class="bar">
+        <span class="note"></span><div class="sp"></div>
+        <button class="icon b-copy" title="复制译文"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script id="vs" type="x-shader/x-vertex">
+attribute vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+</script>
+<script id="fs" type="x-shader/x-fragment">
+precision highp float;
+// 和主窗口卡片玻璃同一套画法（SDF 圆角矩形 → 边缘法线折射 + 色散 + 模糊 + 高光），背景换成定住的截图
+uniform sampler2D uBg;
+uniform vec2  uRes;
+#define N 6
+uniform vec4  uR[N];      // 中心 xy、半宽半高 zw（物理像素，GL 坐标）
+uniform float uRad[N];
+uniform float uAlpha[N];
+uniform int   uCount;
+uniform float uThick;
+uniform float uRefract;
+uniform float uBlur;
+uniform float uTint;
+uniform float uCA;
+
+float sdRB(vec2 p, vec2 b, float r) {
+  vec2 q = abs(p) - b + r;
+  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+vec3 bg(vec2 f) { return texture2D(uBg, vec2(f.x, uRes.y - f.y) / uRes).rgb; }
+vec3 bgBlur(vec2 f, float r) {
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 12; i++) {
+    float a = float(i) * 2.39996;
+    float rr = r * sqrt((float(i) + 0.5) / 12.0);
+    acc += bg(f + vec2(cos(a), sin(a)) * rr);
+  }
+  return acc / 12.0;
+}
+
+void main() {
+  vec2 f = gl_FragCoord.xy;
+  float d = 1e9, rad = 0.0, al = 0.0;
+  vec2 c = vec2(0.0), h = vec2(1.0);
+  for (int i = 0; i < N; i++) {
+    if (i < uCount) {
+      float r = min(uRad[i], min(uR[i].z, uR[i].w));
+      float di = sdRB(f - uR[i].xy, uR[i].zw, r);
+      if (di < d) { d = di; c = uR[i].xy; h = uR[i].zw; rad = r; al = uAlpha[i]; }
+    }
+  }
+  if (d > 1.5 || al <= 0.0) { gl_FragColor = vec4(0.0); return; }
+
+  vec2 p = f - c;
+  float e = 1.0;
+  vec2 g = normalize(vec2(
+    sdRB(p + vec2(e, 0.0), h, rad) - sdRB(p - vec2(e, 0.0), h, rad),
+    sdRB(p + vec2(0.0, e), h, rad) - sdRB(p - vec2(0.0, e), h, rad)
+  ) + 1e-6);
+
+  // 窄长条时玻璃没那么厚，厚度跟着短边走，不然整条都是"边缘"
+  float th = min(uThick, min(h.x, h.y));
+  float t = clamp(-d / th, 0.0, 1.0);
+  float bend = pow(1.0 - t, 3.0);
+  vec2 off = g * bend * uRefract;
+  float blur = uBlur * (0.45 + 0.55 * t);
+
+  vec3 col;
+  col.r = bgBlur(f + off * (1.0 + uCA), blur).r;
+  col.g = bgBlur(f + off,               blur).g;
+  col.b = bgBlur(f + off * (1.0 - uCA), blur).b;
+  col = mix(col, vec3(0.05, 0.07, 0.11), uTint);
+
+  vec3 L = normalize(vec3(-0.45, 0.75, 0.62));
+  vec3 Nn = normalize(vec3(g * bend * 1.7, 1.0));
+  col += pow(max(dot(Nn, L), 0.0), 22.0) * 0.55 * bend;
+  col += bend * 0.08;
+
+  gl_FragColor = vec4(col, smoothstep(1.5, -1.5, d) * al);
+}
+</script>
+
+<script>
+const $ = (id) => document.getElementById(id)
+const layer = $('layer'), ui = $('ui'), hintText = $('hintText')
+const CJK = /[⺀-鿿豈-﫿　-〿＀-￯]/
+const CJKg = /[⺀-鿿豈-﫿　-〿＀-￯]/g
+const isZh = (t) => { const n = (t.match(CJKg) || []).length; return n > 0 && n / t.replace(/\s/g, '').length > 0.3 }
+const errText = (e) => String(e && e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+
+let lines = []          // [{ lang, box, words, b }]，主进程已按区域、阅读顺序排好
+let blocks = []         // [{ box, full, el }]
+let toks = []           // 摊平到每个字：[{ li, wi, bi, s, x, y, w, h }]，阅读顺序。拖动按字选，双击选词，三击选区域
+let anchor = -1, focus = -1, dragging = false
+let dpr = 1
+
+// ================= 背景 + 玻璃 shader =================
+const bgCv = $('bg'), glCv = $('gl')
+const gl = glCv.getContext('webgl', { alpha: true, premultipliedAlpha: false, antialias: false })
+let prog = null, tex = null, U = null
+// blur 是预模糊（canvas filter，一次性），shader 里只再补一点小半径平滑
+const GLASS = { thick: 20, refract: 30, preBlur: 16, blur: 3, tint: 0.48, ca: 0.3 }
+
+function buildGL() {
+  if (!gl) return
+  const sh = (type, src) => {
+    const s = gl.createShader(type)
+    gl.shaderSource(s, src); gl.compileShader(s)
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s))
+    return s
+  }
+  try {
+    prog = gl.createProgram()
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, $('vs').text))
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, $('fs').text))
+    gl.linkProgram(prog)
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog))
+    gl.useProgram(prog)
+  } catch (e) { console.error('shader', e); prog = null; return }
+  const buf = gl.createBuffer()
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf)
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
+  const aPos = gl.getAttribLocation(prog, 'aPos')
+  gl.enableVertexAttribArray(aPos)
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0)
+  gl.enable(gl.BLEND)
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+  tex = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, tex)
+  for (const [k, v] of [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR]])
+    gl.texParameteri(gl.TEXTURE_2D, k, v)
+  uploadBg()
+  const loc = (n) => gl.getUniformLocation(prog, n)
+  U = { res: loc('uRes'), r: loc('uR'), rad: loc('uRad'), alpha: loc('uAlpha'), count: loc('uCount') }
+  gl.uniform1i(loc('uBg'), 0)
+  gl.uniform1f(loc('uThick'), GLASS.thick * dpr)
+  gl.uniform1f(loc('uRefract'), GLASS.refract * dpr)
+  gl.uniform1f(loc('uBlur'), GLASS.blur * dpr)
+  gl.uniform1f(loc('uTint'), GLASS.tint)
+  gl.uniform1f(loc('uCA'), GLASS.ca)
+}
+
+// #bg 画布上的截图 → 玻璃的背景纹理（打开时一张；开「划选屏幕」时重截一张换上）
+function uploadBg() {
+  // 背景是定住的、不会变：先在半分辨率上模糊好一张，shader 里少量采样就够，不出颗粒
+  const bw = Math.max(1, Math.round(bgCv.width / 2)), bh = Math.max(1, Math.round(bgCv.height / 2))
+  const r = Math.ceil(GLASS.preBlur * dpr / 2), p = r * 3
+  // 先画到四周各扩 p 像素的画布上、边缘像素往外拉伸，再模糊：不然贴屏幕边的玻璃会因为外面是透明而发暗
+  const padCv = document.createElement('canvas')
+  padCv.width = bw + p * 2; padCv.height = bh + p * 2
+  const pc = padCv.getContext('2d')
+  pc.drawImage(bgCv, p, p, bw, bh)
+  pc.drawImage(padCv, p, p, 1, bh, 0, p, p, bh)                 // 左
+  pc.drawImage(padCv, p + bw - 1, p, 1, bh, p + bw, p, p, bh)   // 右
+  pc.drawImage(padCv, 0, p, bw + p * 2, 1, 0, 0, bw + p * 2, p)             // 上
+  pc.drawImage(padCv, 0, p + bh - 1, bw + p * 2, 1, 0, p + bh, bw + p * 2, p) // 下
+  const blurCv = document.createElement('canvas')
+  blurCv.width = bw; blurCv.height = bh
+  const bc = blurCv.getContext('2d')
+  bc.filter = `blur(${r}px)`
+  bc.drawImage(padCv, -p, -p)
+  gl.bindTexture(gl.TEXTURE_2D, tex)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, blurCv)
+  lastSig = ''   // 背景换了，下一帧强制重画
+}
+
+// 每帧量一遍 .glass 的位置/圆角/透明度，有变化才重画（动画期间每帧都变）
+let lastSig = ''
+function frame() {
+  requestAnimationFrame(frame)
+  if (!prog) return
+  const els = [...ui.querySelectorAll('.glass')].slice(-6)
+  const rs = [], rad = [], al = []
+  for (const el of els) {
+    const r = el.getBoundingClientRect()
+    const cs = getComputedStyle(el)
+    const o = parseFloat(cs.opacity) * (document.body.classList.contains('closing') ? 0 : 1)
+    if (r.width < 1 || r.height < 1 || o <= 0.001) continue
+    rs.push((r.left + r.width / 2) * dpr, (innerHeight - r.top - r.height / 2) * dpr, r.width / 2 * dpr, r.height / 2 * dpr)
+    rad.push(parseFloat(cs.borderTopLeftRadius) * dpr)
+    al.push(o)
+  }
+  const sig = rs.map((v) => v.toFixed(1)).join(',') + '|' + rad.join(',') + '|' + al.map((v) => v.toFixed(3)).join(',')
+  if (sig === lastSig) return
+  lastSig = sig
+  gl.viewport(0, 0, glCv.width, glCv.height)
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT)
+  const n = al.length
+  if (!n) return
+  while (rs.length < 24) rs.push(0)
+  while (rad.length < 6) { rad.push(0); al.push(0) }
+  gl.uniform2f(U.res, glCv.width, glCv.height)
+  gl.uniform4fv(U.r, new Float32Array(rs))
+  gl.uniform1fv(U.rad, new Float32Array(rad))
+  gl.uniform1fv(U.alpha, new Float32Array(al))
+  gl.uniform1i(U.count, n)
+  gl.drawArrays(gl.TRIANGLES, 0, 3)
+}
+
+function drawBg(d) {
+  bgCv.width = glCv.width = d.w; bgCv.height = glCv.height = d.h
+  dpr = d.w / innerWidth
+  const c = bgCv.getContext('2d'), img = c.createImageData(d.w, d.h), src = d.bgra, dst = img.data
+  for (let i = 0; i < dst.length; i += 4) { dst[i] = src[i + 2]; dst[i + 1] = src[i + 1]; dst[i + 2] = src[i]; dst[i + 3] = 255 }
+  c.putImageData(img, 0, 0)
+}
+
+window.st.onInit((d) => {
+  drawBg(d)
+  buildGL()
+  requestAnimationFrame(frame)
+  requestAnimationFrame(() => requestAnimationFrame(() => window.st.painted()))
+})
+
+// ================= 玻璃块：先是一道窄长条，再往下（或往上）拉开 =================
+// el 已经定好位置（left + top 往下拉 / left + bottom 往上拉），inner 宽度固定
+function pullOpen(el, w, { strip = 12, startW = 0.35, t1 = 260, t2 = 460 } = {}) {
+  const inner = el.querySelector('.inner')
+  const H = Math.ceil(inner.offsetHeight)
+  const r0 = strip / 2, r1 = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 16
+  el.style.width = w + 'px'
+  el.style.height = H + 'px'
+  const a = el.animate([
+    // 横向从中间往两边展开（margin-left 跟着收），再纵向拉开
+    { width: w * startW + 'px', marginLeft: w * (1 - startW) / 2 + 'px', height: strip + 'px', borderRadius: r0 + 'px', opacity: 0, offset: 0, easing: 'cubic-bezier(.2,1.25,.4,1)' },
+    { width: w + 'px', marginLeft: '0px', height: strip + 'px', borderRadius: r0 + 'px', opacity: 1, offset: t1 / (t1 + t2), easing: 'cubic-bezier(.22,1.15,.36,1)' },
+    { width: w + 'px', marginLeft: '0px', height: H + 'px', borderRadius: r1 + 'px', opacity: 1, offset: 1 },
+  ], { duration: t1 + t2 })
+  setTimeout(() => el.classList.add('sweep'), t1 * 0.55)
+  setTimeout(() => el.classList.add('open'), t1 + t2 * 0.35)
+  a.onfinish = () => {
+    el.classList.remove('sweep')
+    el.classList.add('sync')
+    // 之后内容变高变矮（译文出来、多行输入）玻璃跟着平滑伸缩
+    new ResizeObserver(() => { el.style.height = Math.ceil(inner.offsetHeight) + 'px' }).observe(inner)
+    el.style.height = Math.ceil(inner.offsetHeight) + 'px'
+  }
+  return a
+}
+
+// ================= 输入台（屏幕右侧中间） =================
+let desk = null
+function openDesk() {
+  if (desk) return
+  ui.appendChild($('deskTpl').content.cloneNode(true))
+  desk = $('desk')
+  const W = 380
+  const H = Math.ceil(desk.querySelector('.inner').offsetHeight)
+  desk.style.left = Math.max(16, innerWidth - W - 56) + 'px'
+  desk.style.top = Math.max(16, Math.round((innerHeight - H) / 2)) + 'px'
+  pullOpen(desk, W, { strip: 12, startW: 0.3, t1: 280, t2: 480 })
+  setTimeout(() => $('src').focus(), 420)
+  wireDesk()
+}
+
+function wireDesk() {
+  const src = $('src'), out = $('out')
+  let seq = 0, timer = null
+  async function go() {
+    const text = src.value.trim()
+    const my = ++seq
+    if (!text) { out.textContent = '译文会显示在这里'; out.classList.add('muted'); return }
+    const to = isZh(text) ? 'en' : 'zh'
+    out.classList.add('muted'); out.textContent = '翻译中…'
+    try {
+      const r = await window.st.translate(text, to)
+      if (my !== seq) return
+      out.textContent = r; out.classList.remove('muted', 'flash'); void out.offsetWidth; out.classList.add('flash')
+    } catch (e) {
+      if (my === seq) out.textContent = '翻译失败：' + errText(e)
+    }
+  }
+  src.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(go, 420) })
+  src.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); clearTimeout(timer); go() } })
+  $('clear').onclick = () => { src.value = ''; go(); src.focus() }
+  $('copy').onclick = () => copyFrom($('copy'), out)
+  $('speak').onclick = () => { if (!out.classList.contains('muted')) speak($('speak'), out.textContent, $('note')) }
+  $('speakSrc').onclick = () => speak($('speakSrc'), src.value, $('note'))
+  $('close').onclick = () => exit()
+  $('selSw').onclick = () => setSelecting(!selecting)
+
+  // 拖标题栏挪位置
+  $('deskHead').addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || e.target.closest('button')) return
+    e.preventDefault()
+    deskDragging = true
+    const sx = e.clientX - desk.offsetLeft, sy = e.clientY - desk.offsetTop
+    const mv = (ev) => {
+      desk.style.left = Math.min(Math.max(ev.clientX - sx, 0), innerWidth - desk.offsetWidth) + 'px'
+      desk.style.top = Math.min(Math.max(ev.clientY - sy, 0), innerHeight - 40) + 'px'
+    }
+    const up = () => { deskDragging = false; removeEventListener('mousemove', mv, true); removeEventListener('mouseup', up, true) }
+    addEventListener('mousemove', mv, true); addEventListener('mouseup', up, true)
+  })
+}
+
+// ================= 选中文字旁的译文气泡 =================
+let bubble = null, bubbleSeq = 0
+function closeBubble() {
+  if (!bubble) return
+  const b = bubble; bubble = null
+  if (b.__stopAudio) b.__stopAudio()
+  b.classList.add('gone')
+  setTimeout(() => b.remove(), 200)
+}
+
+function selRect() {
+  const [a, b] = range()
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+  for (let i = a; i <= b; i++) {
+    const t = toks[i]
+    x0 = Math.min(x0, t.x); y0 = Math.min(y0, t.y); x1 = Math.max(x1, t.x + t.w); y1 = Math.max(y1, t.y + t.h)
+  }
+  return { x0, y0, x1, y1 }
+}
+
+async function showBubble(text) {
+  closeBubble()
+  const my = ++bubbleSeq
+  const r = selRect()
+  ui.appendChild($('bubbleTpl').content.cloneNode(true))
+  const el = ui.lastElementChild
+  bubble = el
+  const W = Math.round(Math.min(460, Math.max(260, (r.x1 - r.x0) + 40)))
+  el.querySelector('.inner').style.width = W + 'px'
+  const to = isZh(text) ? 'en' : 'zh'
+  el.querySelector('.bsrc').textContent = text
+  const out = el.querySelector('.bout')
+
+  // 放在选区下方；下面放不下（按译文可能有多高估）就放上方、往上拉开
+  const GAP = 10, EST = 150
+  let left = Math.min(Math.max(r.x0 - 6, 12), innerWidth - W - 12)
+  if (desk) {
+    const d = desk.getBoundingClientRect()
+    const vOverlap = r.y1 + GAP < d.bottom && r.y1 + GAP + EST > d.top
+    if (vOverlap && left + W > d.left - 8 && left < d.right + 8) left = Math.max(12, d.left - W - 12)
+  }
+  el.style.left = left + 'px'
+  if (r.y1 + GAP + EST < innerHeight - 12 || r.y0 - GAP - EST < 12) el.style.top = Math.min(r.y1 + GAP, innerHeight - 60) + 'px'
+  else el.style.bottom = (innerHeight - r.y0 + GAP) + 'px'
+  pullOpen(el, W, { strip: 8, startW: 0.4, t1: 180, t2: 340 })
+
+  const note = el.querySelector('.note')
+  el.querySelector('.b-copy').onclick = () => copyFrom(el.querySelector('.b-copy'), out)
+  const sp = el.querySelector('.b-speak')
+  sp.onclick = () => { if (!out.classList.contains('muted')) speak(sp, out.textContent, note) }
+  const sps = el.querySelector('.b-speak-src')
+  sps.onclick = () => speak(sps, text, note)
+  el.__stopAudio = () => { if (playingBtn && el.contains(playingBtn)) stopAudio() }
+
+  try {
+    const res = await window.st.translate(text, to)
+    if (my !== bubbleSeq) return
+    out.textContent = res; out.classList.remove('muted')
+  } catch (e) {
+    if (my === bubbleSeq) out.textContent = '翻译失败：' + errText(e)
+  }
+}
+
+// ================= 复制 / 朗读 =================
+function copyFrom(btn, out) {
+  if (out.classList.contains('muted')) return
+  window.st.copy(out.textContent)
+  btn.classList.add('ok'); setTimeout(() => btn.classList.remove('ok'), 900)
+}
+
+let audio = null, playingBtn = null
+function stopAudio() {
+  if (audio) { audio.pause(); audio = null }
+  speechSynthesis.cancel()
+  if (playingBtn) playingBtn.classList.remove('playing', 'loading')
+  playingBtn = null
+}
+async function speak(btn, text, note) {
+  if (playingBtn === btn) { stopAudio(); return }   // 再点一次 = 停
+  stopAudio()
+  text = text.trim()
+  if (!text) return
+  const lang = isZh(text) ? 'zh' : 'en'
+  playingBtn = btn
+  btn.classList.add('playing', 'loading')
+  if (note) note.textContent = ''
+  try {
+    const mp3 = await window.st.speak(text, lang)
+    if (playingBtn !== btn) return
+    audio = new Audio(URL.createObjectURL(new Blob([mp3], { type: 'audio/mpeg' })))
+    audio.onended = () => { if (playingBtn === btn) stopAudio() }
+    btn.classList.remove('loading')
+    await audio.play()
+  } catch (e) {
+    if (playingBtn !== btn) return
+    if (note) note.textContent = '在线语音不可用，已用系统语音'
+    btn.classList.remove('loading')
+    const u = new SpeechSynthesisUtterance(text)
+    u.lang = lang === 'zh' ? 'zh-CN' : 'en-US'
+    const v = speechSynthesis.getVoices().find((x) => x.lang.replace('_', '-').toLowerCase().startsWith(u.lang.toLowerCase()))
+    if (v) u.voice = v
+    u.onend = () => { if (playingBtn === btn) stopAudio() }
+    speechSynthesis.speak(u)
+  }
+}
+
+let exiting = false
+function exit() {
+  if (exiting) return
+  exiting = true
+  stopAudio()
+  document.body.classList.add('closing')
+  setTimeout(() => window.st.exit(), 140)
+}
+
+// ================= 识别结果 + 划选 =================
+window.st.onRevealed(() => openDesk())
+
+// ================= 「划选屏幕」开关 =================
+let selecting = false, deskDragging = false, passOn = true
+function setSelecting(on) {
+  if (on === selecting) return
+  selecting = on
+  if (desk) $('selSw').classList.toggle('on', on)
+  if (on) {
+    // 主进程重截一张（输入台排除出截屏）发 st-bg 回来，才换上定住的画面；接着识别
+    hintText.textContent = '正在识别文字…'
+    document.body.classList.remove('ready')
+  } else {
+    clearSelection()
+    document.body.classList.add('desk-only')
+    document.body.classList.remove('text')
+  }
+  passOn = false
+  window.st.select(on)
+}
+function clearSelection() {
+  anchor = focus = -1; dragging = false
+  closeBubble()
+  lines = []; blocks = []; toks = []; hoverBlock = -1
+  layer.textContent = ''
+}
+
+window.st.onBg((d) => {
+  if (!selecting) return
+  drawBg(d)
+  if (prog) uploadBg()
+  document.body.classList.remove('desk-only')
+})
+
+window.st.onEsc(() => escape())
+function escape() { if (selecting) setSelecting(false); else exit() }
+
+window.st.onOcr((d) => {
+  if (!selecting) return
+  document.body.classList.add('ready')
+  lines = d.lines || []
+  blocks = d.blocks || lines.map((l) => ({ box: l.box, full: '' }))
+  toks = []
+  blocks.forEach((bl, bi) => {
+    const el = document.createElement('div')
+    el.className = 'ln'
+    const P = 2
+    Object.assign(el.style, { left: (bl.box.x - P) + 'px', top: (bl.box.y - P) + 'px', width: (bl.box.w + P * 2) + 'px', height: (bl.box.h + P * 2) + 'px', animationDelay: Math.min(bi * 5, 250) + 'ms' })
+    layer.appendChild(el)
+    bl.el = el
+  })
+  lines.forEach((l, li) => {
+    const bi = l.b != null ? l.b : li
+    l.words.forEach((w, wi) => {
+      // Windows OCR 兜底时没有字位置：按字数平分词宽
+      const cs = w.cs || [...w.s].map((c, k, all) => [c, w.x + w.w * k / all.length, w.w / all.length])
+      for (const [s, x, cw] of cs) toks.push({ li, wi, bi, s, x, y: l.box.y, w: cw, h: l.box.h })
+    })
+  })
+  hintText.textContent = d.error ? ('识别失败：' + d.error)
+    : lines.length ? `识别到 ${blocks.length} 个区域 · 拖动划选 · 单击选词 · 双击选一行 · 三击选整个区域 · Esc / 右键 关闭划选`
+    : '没识别到文字 · Esc / 右键 关闭划选'
+})
+
+// 光标下（或最近）的字。strict：必须落在某一行附近才算（按下时用）
+function hit(x, y, strict) {
+  let best = -1, bestD = Infinity
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i]
+    const dy = y < t.y ? t.y - y : y > t.y + t.h ? y - (t.y + t.h) : 0
+    const dx = x < t.x ? t.x - x : x > t.x + t.w ? x - (t.x + t.w) : 0
+    const dd = dy * 4 + dx   // 竖直方向权重大：先找对行，再在行里找最近的词
+    if (dd < bestD) { bestD = dd; best = i }
+  }
+  if (strict && bestD > 24) return -1
+  return best
+}
+
+// 选区两头扩到整词：英文拖到半个词也按整词算（半个词没法翻）；汉字一个字一个词，等于按字选
+function range() {
+  let a = Math.min(anchor, focus), b = Math.max(anchor, focus)
+  const sameWord = (p, q) => p.li === q.li && p.wi === q.wi
+  while (a > 0 && sameWord(toks[a - 1], toks[a])) a--
+  while (b < toks.length - 1 && sameWord(toks[b + 1], toks[b])) b++
+  return [a, b]
+}
+
+function render() {
+  for (const el of layer.querySelectorAll('.hl')) el.remove()
+  if (anchor < 0 || focus < 0) return
+  const [a, b] = range()
+  // 每行合成一块高亮
+  const per = new Map()
+  for (let i = a; i <= b; i++) {
+    const t = toks[i]
+    const r = per.get(t.li) || { x0: Infinity, x1: -Infinity, y: t.y, h: t.h }
+    r.x0 = Math.min(r.x0, t.x); r.x1 = Math.max(r.x1, t.x + t.w)
+    per.set(t.li, r)
+  }
+  for (const r of per.values()) {
+    const el = document.createElement('div')
+    el.className = 'hl'
+    Object.assign(el.style, { left: (r.x0 - 2) + 'px', top: (r.y - 2) + 'px', width: (r.x1 - r.x0 + 4) + 'px', height: (r.h + 4) + 'px' })
+    layer.appendChild(el)
+  }
+}
+
+function selectedText() {
+  if (anchor < 0 || focus < 0) return ''
+  const [a, b] = range()
+  // 正好选中一整个桌面图标名：桌面上显示的是截断的（"Claude Code 安..."），用完整文件名去翻
+  const bi = toks[a].bi
+  if (toks[b].bi === bi && blocks[bi] && blocks[bi].full && (a === 0 || toks[a - 1].bi !== bi) && (b === toks.length - 1 || toks[b + 1].bi !== bi))
+    return blocks[bi].full
+  // 换词（含换行）时两边都不是汉字才补空格
+  let out = '', prev = null
+  for (let i = a; i <= b; i++) {
+    const t = toks[i]
+    if (prev && (prev.li !== t.li || prev.wi !== t.wi) && !CJK.test(prev.s) && !CJK.test(t.s)) out += ' '
+    out += t.s
+    prev = t
+  }
+  return out.trim()
+}
+
+const inGlass = (e) => e.target && e.target.closest && e.target.closest('.glass')
+
+let hoverBlock = -1
+addEventListener('mousemove', (e) => {
+  if (!selecting) {
+    // 只有输入台：玻璃以外穿透给底下的程序（拖输入台期间别穿透，不然鼠标一出玻璃就丢了）
+    const want = !inGlass(e) && !deskDragging
+    if (want !== passOn) { passOn = want; window.st.passthrough(want) }
+    return
+  }
+  const h = inGlass(e) && !dragging ? -1 : hit(e.clientX, e.clientY, true)
+  document.body.classList.toggle('text', h >= 0 || dragging)
+  const bi = h >= 0 ? toks[h].bi : -1
+  if (bi !== hoverBlock) {
+    if (hoverBlock >= 0 && blocks[hoverBlock]) blocks[hoverBlock].el.classList.remove('hover')
+    if (bi >= 0) blocks[bi].el.classList.add('hover')
+    hoverBlock = bi
+  }
+  if (!dragging) return
+  const f = hit(e.clientX, e.clientY, false)
+  if (f >= 0 && f !== focus) { focus = f; render() }
+})
+addEventListener('mousedown', (e) => {
+  if (inGlass(e) || !selecting) return
+  if (e.button === 2) { setSelecting(false); return }
+  if (e.button !== 0) return
+  e.preventDefault()   // 别让输入框失焦后光标乱跳；划选是自己画的
+  const h = hit(e.clientX, e.clientY, true)
+  if (h < 0) { anchor = focus = -1; render(); closeBubble(); return }
+  if (e.detail >= 2) {
+    // 双击：选一行；三击：选整个区域（一个图标名、一段话）
+    const t0 = toks[h]
+    const same = e.detail >= 3 ? (t) => t.bi === t0.bi : (t) => t.li === t0.li
+    selectRange(same)
+    return
+  }
+  anchor = focus = h; dragging = true; pressAt = { x: e.clientX, y: e.clientY }; render()
+})
+let pressAt = null
+function selectRange(same) {
+  anchor = toks.findIndex(same)
+  focus = toks.length - 1 - [...toks].reverse().findIndex(same)
+  render(); dragging = false
+  showBubble(selectedText())
+}
+addEventListener('mouseup', (e) => {
+  if (e.button !== 0 || !dragging) return
+  dragging = false
+  // 没怎么动 = 单击：选中光标下那个词
+  if (pressAt && Math.abs(e.clientX - pressAt.x) < 4 && Math.abs(e.clientY - pressAt.y) < 4) {
+    const t0 = toks[anchor]
+    selectRange((t) => t.li === t0.li && t.wi === t0.wi)
+    return
+  }
+  const f = hit(e.clientX, e.clientY, false)
+  if (f >= 0) focus = f
+  render()
+  const text = selectedText()
+  if (text) showBubble(text)
+})
+addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); escape() }
+})
+addEventListener('contextmenu', (e) => e.preventDefault())
+</script>
+</body>
+</html>

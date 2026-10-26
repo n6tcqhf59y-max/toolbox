@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 824 824" width="1024" height="1024">
+<!-- 05 款的 ≤48px 简化版：无滤镜，边框加粗、填充加实，缩小后仍看得出一块玻璃 -->
+<defs>
+  <linearGradient id="b" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#fff" stop-opacity=".5"/><stop offset=".55" stop-color="#fff" stop-opacity=".18"/><stop offset="1" stop-color="#fff" stop-opacity=".3"/>
+  </linearGradient>
+  <linearGradient id="r" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset=".5" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity=".85"/>
+  </linearGradient>
+</defs>
+<rect x="142" y="142" width="740" height="740" rx="176" fill="url(#b)"/>
+<path d="M300 800 H724" stroke="#fff" stroke-opacity=".9" stroke-width="44" stroke-linecap="round"/>
+<rect x="142" y="142" width="740" height="740" rx="176" fill="none" stroke="url(#r)" stroke-width="60"/>
+</svg>

@@ -1,0 +1,325 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>屏幕翻译</title>
+<style>
+  /* 屏幕翻译的小部件：和视频下载窗口 / 选字翻译输入台同一套玻璃（#gl 的 shader 画本体，背景 = 壁纸贴图按窗口位置采样），
+     DOM 只放文字和按钮。四周 PAD 透明边放投影，透明处鼠标穿透。整个窗口排除出截屏，不会被 OCR 读进去。 */
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; cursor: default; }
+  body { font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #eef2f8; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+  #ui { position: fixed; inset: 0; }
+  .glass {
+    position: absolute; overflow: hidden; border-radius: 28px; opacity: 0;
+    box-shadow: 0 16px 40px rgba(0,0,0,0.32), 0 2px 8px rgba(0,0,0,0.18);
+  }
+  .glass.on { opacity: 1; }
+  .glass.leave { opacity: 0; transition: opacity .16s ease; }
+  .glass::after {
+    content: ''; position: absolute; top: 0; bottom: 0; width: 40%; left: -45%; pointer-events: none;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.55), transparent); opacity: 0;
+  }
+  .glass.sweep::after { animation: sweep .55s cubic-bezier(.4,0,.2,1) both; }
+  @keyframes sweep { 0% { left: -45%; opacity: 0; } 20% { opacity: 1; } 100% { left: 105%; opacity: 0; } }
+
+  .bar { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 8px 0 14px; box-sizing: border-box;
+    cursor: grab; opacity: 0; transform: translateY(-6px); transition: opacity .22s ease, transform .3s cubic-bezier(.2,1,.3,1); pointer-events: none; }
+  .bar:active { cursor: grabbing; }
+  .glass.open .bar { opacity: 1; transform: none; pointer-events: auto; }
+  svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* 左边的地球：翻译中缓慢发光，暂停变灰 */
+  .logo { width: 30px; height: 30px; flex: none; border-radius: 10px; display: flex; align-items: center; justify-content: center;
+    background: rgba(120,185,255,0.18); box-shadow: inset 0 0 0 1px rgba(140,196,255,0.35); color: #9fd0ff; transition: background .25s ease, color .25s ease, box-shadow .25s ease; }
+  .logo svg { width: 17px; height: 17px; }
+  .on-air .logo { animation: breathe 2.6s ease-in-out infinite; }
+  @keyframes breathe { 0%, 100% { box-shadow: inset 0 0 0 1px rgba(140,196,255,0.35), 0 0 0 0 rgba(120,185,255,0.0); } 50% { box-shadow: inset 0 0 0 1px rgba(140,196,255,0.6), 0 0 12px 1px rgba(120,185,255,0.45); } }
+  .paused .logo { background: rgba(255,255,255,0.08); color: rgba(255,255,255,0.45); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.14); }
+
+  .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .m1 { font-size: 13px; font-weight: 600; letter-spacing: .04em; white-space: nowrap; }
+  .m2 { font-size: 11px; color: rgba(255,255,255,0.55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .2s ease; }
+  .paused .m2 { color: rgba(255,200,130,0.85); }
+
+  /* 开关：对当前屏幕开启 / 关闭翻译 */
+  .sw { width: 42px; height: 24px; flex: none; border: 0; padding: 0; border-radius: 12px; position: relative; cursor: pointer;
+    background: rgba(255,255,255,0.16); box-shadow: inset 0 1px 2px rgba(0,0,0,0.3), inset 0 0 0 1px rgba(255,255,255,0.1); transition: background .25s ease, box-shadow .25s ease; }
+  .sw::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.4); transition: transform .3s cubic-bezier(.3,1.4,.5,1); }
+  .on-air .sw { background: rgba(70,190,135,0.78); box-shadow: inset 0 1px 2px rgba(0,0,0,0.2), inset 0 0 0 1px rgba(140,230,180,0.5), 0 0 10px rgba(80,200,140,0.35); }
+  .on-air .sw::after { transform: translateX(18px); }
+  .sw:active::after { width: 22px; }
+  .on-air .sw:active::after { transform: translateX(14px); }
+
+  .icon { width: 28px; height: 28px; border: 0; border-radius: 9px; padding: 0; flex: none; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    background: transparent; color: rgba(255,255,255,0.72); transition: background .14s ease, color .14s ease, transform .1s ease; }
+  .icon:hover { background: rgba(255,255,255,0.14); color: #fff; }
+  .icon:active { transform: scale(.9); }
+  .icon.close:hover { background: rgba(232,68,54,0.85); }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="ui">
+  <div class="glass" id="panel">
+    <div class="bar on-air" id="bar">
+      <div class="logo"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.8 3.9 5.8 3.9 9s-1.3 6.2-3.9 9c-2.6-2.8-3.9-5.8-3.9-9S9.4 5.8 12 3z"/></svg></div>
+      <div class="txt"><div class="m1">屏幕翻译</div><div class="m2" id="m2">正在识别屏幕…</div></div>
+      <button class="sw" id="sw" title="对当前屏幕开启 / 关闭翻译" data-a="toggle"></button>
+      <button class="icon close" id="close" title="退出屏幕翻译"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+  </div>
+</div>
+
+<script id="vs" type="x-shader/x-vertex">
+attribute vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+</script>
+<script id="fs" type="x-shader/x-fragment">
+precision highp float;
+// 选字翻译 freeze.html 的玻璃 shader，背景换成整个桌面的壁纸贴图（主窗口同一张），按窗口物理位置采样
+uniform sampler2D uBg;
+uniform vec2  uRes;
+uniform vec2  uWinPos;
+uniform vec2  uScreenSize;
+#define N 2
+uniform vec4  uR[N];
+uniform float uRad[N];
+uniform float uAlpha[N];
+uniform int   uCount;
+uniform float uThick;
+uniform float uRefract;
+uniform float uBlur;
+uniform float uTint;
+uniform float uCA;
+
+float sdRB(vec2 p, vec2 b, float r) {
+  vec2 q = abs(p) - b + r;
+  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+vec3 bg(vec2 f) { vec2 sp = uWinPos + vec2(f.x, uRes.y - f.y); return texture2D(uBg, sp / uScreenSize).rgb; }
+vec3 bgBlur(vec2 f, float r) {
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 12; i++) {
+    float a = float(i) * 2.39996;
+    float rr = r * sqrt((float(i) + 0.5) / 12.0);
+    acc += bg(f + vec2(cos(a), sin(a)) * rr);
+  }
+  return acc / 12.0;
+}
+
+void main() {
+  vec2 f = gl_FragCoord.xy;
+  float d = 1e9, rad = 0.0, al = 0.0;
+  vec2 c = vec2(0.0), h = vec2(1.0);
+  for (int i = 0; i < N; i++) {
+    if (i < uCount) {
+      float r = min(uRad[i], min(uR[i].z, uR[i].w));
+      float di = sdRB(f - uR[i].xy, uR[i].zw, r);
+      if (di < d) { d = di; c = uR[i].xy; h = uR[i].zw; rad = r; al = uAlpha[i]; }
+    }
+  }
+  if (d > 1.5 || al <= 0.0) { gl_FragColor = vec4(0.0); return; }
+  vec2 p = f - c;
+  float e = 1.0;
+  vec2 g = normalize(vec2(
+    sdRB(p + vec2(e, 0.0), h, rad) - sdRB(p - vec2(e, 0.0), h, rad),
+    sdRB(p + vec2(0.0, e), h, rad) - sdRB(p - vec2(0.0, e), h, rad)
+  ) + 1e-6);
+  float th = min(uThick, min(h.x, h.y));
+  float t = clamp(-d / th, 0.0, 1.0);
+  float bend = pow(1.0 - t, 3.0);
+  vec2 off = g * bend * uRefract;
+  float blur = uBlur * (0.45 + 0.55 * t);
+  vec3 col;
+  col.r = bgBlur(f + off * (1.0 + uCA), blur).r;
+  col.g = bgBlur(f + off,               blur).g;
+  col.b = bgBlur(f + off * (1.0 - uCA), blur).b;
+  col = mix(col, vec3(0.05, 0.07, 0.11), uTint);
+  vec3 L = normalize(vec3(-0.45, 0.75, 0.62));
+  vec3 Nn = normalize(vec3(g * bend * 1.7, 1.0));
+  col += pow(max(dot(Nn, L), 0.0), 22.0) * 0.55 * bend;
+  col += bend * 0.08;
+  gl_FragColor = vec4(col, smoothstep(1.5, -1.5, d) * al);
+}
+</script>
+
+<script>
+const $ = (id) => document.getElementById(id)
+// 和 panel.js 里的一致：窗口四周透明边、胶囊大小
+const PAD = 32, BAR_W = 330, BAR_H = 56
+const panel = $('panel'), bar = $('bar')
+let opened = false
+
+// ================= 玻璃 shader =================
+const glCv = $('gl')
+const gl = glCv.getContext('webgl', { alpha: true, premultipliedAlpha: false, antialias: false })
+let prog = null, tex = null, U = null, geo = { winPos: [0, 0], screenSize: [1920, 1080] }
+const GLASS = { thick: 20, refract: 30, preBlur: 16, blur: 3, tint: 0.5, ca: 0.3 }
+const dpr = () => window.devicePixelRatio || 1
+
+function buildGL() {
+  if (!gl) return
+  const sh = (type, src) => {
+    const s = gl.createShader(type)
+    gl.shaderSource(s, src); gl.compileShader(s)
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s))
+    return s
+  }
+  try {
+    prog = gl.createProgram()
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, $('vs').text))
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, $('fs').text))
+    gl.linkProgram(prog)
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog))
+    gl.useProgram(prog)
+  } catch (e) { console.error('shader', e); prog = null; return }
+  const buf = gl.createBuffer()
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf)
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
+  const aPos = gl.getAttribLocation(prog, 'aPos')
+  gl.enableVertexAttribArray(aPos)
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0)
+  gl.enable(gl.BLEND)
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+  tex = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, tex)
+  for (const [k, v] of [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR]])
+    gl.texParameteri(gl.TEXTURE_2D, k, v)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([40, 46, 60, 255]))   // 壁纸还没到：先深色
+  const loc = (n) => gl.getUniformLocation(prog, n)
+  U = { res: loc('uRes'), winPos: loc('uWinPos'), screen: loc('uScreenSize'), r: loc('uR'), rad: loc('uRad'), alpha: loc('uAlpha'), count: loc('uCount'),
+        thick: loc('uThick'), refract: loc('uRefract'), blur: loc('uBlur') }
+  gl.uniform1i(loc('uBg'), 0)
+  gl.uniform1f(loc('uTint'), GLASS.tint)
+  gl.uniform1f(loc('uCA'), GLASS.ca)
+}
+
+// 壁纸贴图：整个虚拟桌面一张（主窗口同一张）。预先在半分辨率上模糊好，shader 里只补一点小半径
+function setBackground(dataURL) {
+  if (!gl || !prog) return
+  const img = new Image()
+  img.onload = () => {
+    const bw = Math.max(1, Math.round(img.width / 2)), bh = Math.max(1, Math.round(img.height / 2))
+    const r = Math.ceil(GLASS.preBlur * dpr() / 2), p = r * 3
+    const padCv = document.createElement('canvas')
+    padCv.width = bw + p * 2; padCv.height = bh + p * 2
+    const pc = padCv.getContext('2d')
+    pc.drawImage(img, p, p, bw, bh)
+    pc.drawImage(padCv, p, p, 1, bh, 0, p, p, bh)
+    pc.drawImage(padCv, p + bw - 1, p, 1, bh, p + bw, p, p, bh)
+    pc.drawImage(padCv, 0, p, bw + p * 2, 1, 0, 0, bw + p * 2, p)
+    pc.drawImage(padCv, 0, p + bh - 1, bw + p * 2, 1, 0, p + bh, bw + p * 2, p)
+    const blurCv = document.createElement('canvas')
+    blurCv.width = bw; blurCv.height = bh
+    const bc = blurCv.getContext('2d')
+    bc.filter = `blur(${r}px)`
+    bc.drawImage(padCv, -p, -p)
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, blurCv)
+    lastSig = ''
+  }
+  img.src = dataURL
+}
+
+let lastSig = ''
+function frame() {
+  requestAnimationFrame(frame)
+  if (!prog) return
+  const d = dpr()
+  const w = Math.round(innerWidth * d), h = Math.round(innerHeight * d)
+  if (glCv.width !== w || glCv.height !== h) { glCv.width = w; glCv.height = h; lastSig = '' }
+  const r = panel.getBoundingClientRect()
+  const cs = getComputedStyle(panel)
+  const o = parseFloat(cs.opacity)
+  const rs = [], rad = [], al = []
+  if (r.width >= 1 && r.height >= 1 && o > 0.001) {
+    rs.push((r.left + r.width / 2) * d, (innerHeight - r.top - r.height / 2) * d, r.width / 2 * d, r.height / 2 * d)
+    rad.push(parseFloat(cs.borderTopLeftRadius) * d); al.push(o)
+  }
+  const sig = rs.map((v) => v.toFixed(1)).join(',') + '|' + rad.join(',') + '|' + al.map((v) => v.toFixed(3)).join(',') + '|' + geo.winPos.join(',') + '|' + geo.screenSize.join(',')
+  if (sig === lastSig) return
+  lastSig = sig
+  gl.viewport(0, 0, w, h)
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT)
+  if (!al.length) return
+  while (rs.length < 8) rs.push(0)
+  while (rad.length < 2) { rad.push(0); al.push(0) }
+  gl.uniform2f(U.res, w, h)
+  gl.uniform2f(U.winPos, geo.winPos[0], geo.winPos[1])
+  gl.uniform2f(U.screen, geo.screenSize[0], geo.screenSize[1])
+  gl.uniform1f(U.thick, GLASS.thick * d)
+  gl.uniform1f(U.refract, GLASS.refract * d)
+  gl.uniform1f(U.blur, GLASS.blur * d)
+  gl.uniform4fv(U.r, new Float32Array(rs))
+  gl.uniform1fv(U.rad, new Float32Array(rad))
+  gl.uniform1fv(U.alpha, new Float32Array(al))
+  gl.uniform1i(U.count, al.length)
+  gl.drawArrays(gl.TRIANGLES, 0, 3)
+}
+buildGL()
+requestAnimationFrame(frame)
+window.vd.onBg((d) => setBackground(d.dataURL))
+window.vd.onGeo((g) => { geo = g })
+
+bar.style.width = BAR_W + 'px'
+panel.style.left = PAD + 'px'; panel.style.top = PAD + 'px'
+panel.style.width = BAR_W + 'px'; panel.style.height = BAR_H + 'px'
+
+// 显示：窄长条横向展开、再往下拉开（和视频下载 / 选字翻译输入台同一套）
+function reveal() {
+  opened = false
+  panel.classList.remove('open', 'leave', 'on', 'sweep')
+  const W = BAR_W, H = BAR_H
+  const strip = 12, startW = 0.3, t1 = 280, t2 = 480
+  panel.classList.add('on')
+  const a = panel.animate([
+    { width: W * startW + 'px', marginLeft: W * (1 - startW) / 2 + 'px', height: strip + 'px', borderRadius: strip / 2 + 'px', opacity: 0, offset: 0, easing: 'cubic-bezier(.2,1.25,.4,1)' },
+    { width: W + 'px', marginLeft: '0px', height: strip + 'px', borderRadius: strip / 2 + 'px', opacity: 1, offset: t1 / (t1 + t2), easing: 'cubic-bezier(.22,1.15,.36,1)' },
+    { width: W + 'px', marginLeft: '0px', height: H + 'px', borderRadius: '28px', opacity: 1, offset: 1 },
+  ], { duration: t1 + t2 })
+  setTimeout(() => panel.classList.add('sweep'), t1 * 0.55)
+  setTimeout(() => panel.classList.add('open'), t1 + t2 * 0.35)
+  a.onfinish = () => { panel.classList.remove('sweep'); opened = true }
+}
+window.vd.onReveal(() => reveal())
+
+window.vd.onState((s) => {
+  bar.classList.toggle('on-air', !s.paused)
+  bar.classList.toggle('paused', !!s.paused)
+  $('m2').textContent = s.text || ''
+  $('sw').setAttribute('aria-pressed', String(!s.paused))
+})
+
+// ✕ = 退出屏幕翻译：玻璃先淡掉，再让主进程关工具
+function leave() {
+  panel.classList.add('leave')
+  setTimeout(() => window.vd.act('quit'), 170)
+}
+$('close').addEventListener('click', leave)
+// 开关：按下就触发（状态推送会重绘，别等 click）
+$('sw').addEventListener('click', () => window.vd.act('toggle'))
+
+// 拖动：按住空白处拖，主进程 8ms 跟鼠标
+bar.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || e.target.closest('button')) return
+  e.preventDefault()
+  bar.setPointerCapture(e.pointerId)
+  window.vd.act('drag', { value: true })
+  const up = () => { bar.removeEventListener('pointerup', up); bar.removeEventListener('pointercancel', up); window.vd.act('drag', { value: false }) }
+  bar.addEventListener('pointerup', up); bar.addEventListener('pointercancel', up)
+})
+
+// 面板外的透明边：鼠标穿透到桌面；进了面板再接回来
+let through = null
+document.addEventListener('mousemove', (e) => {
+  const over = !!(e.target.closest && e.target.closest('.glass'))
+  if (over === !through) return
+  through = !over
+  window.vd.act('passthrough', { value: through })
+})
+addEventListener('contextmenu', (e) => e.preventDefault())
+</script>
+</body>
+</html>
