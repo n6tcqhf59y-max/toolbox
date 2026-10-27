@@ -407,6 +407,8 @@ module.exports = {
   name: '屏幕翻译',
   desc: '把屏幕上的英文实时盖成中文',
   icon: '🌐',
+  hotkey: 'Alt+E',
+  instant: true,   // 点卡片照样直接开 / 关，Alt+E 同样是开 / 关
   init(c) { ctx = c; },
   start() {
     const was = on;

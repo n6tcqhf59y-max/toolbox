@@ -747,7 +747,7 @@ function toolCtx(id) {
       const st = toolStates.get(id)
       if (!st) return
       st.running = !!on
-      if (!hasHotkey(st)) st.on = st.running
+      if (isInstant(st)) st.on = st.running
       pushToolState(id)
       rebuildTrayMenu()
     },
@@ -771,13 +771,15 @@ function pushToolState(id) {
 //    动作型（kind: 'action'，录屏 / 录动图）：run() 执行一次，卡片不留颜色。
 const isAction = (st) => st.mod.kind === 'action'
 const hasHotkey = (st) => !!st.mod.hotkey
+// 有快捷键但点卡片照样马上用（工具导出 instant: true，屏幕翻译 Alt+E）：快捷键一直注册着，不受卡片开关影响
+const isInstant = (st) => !hasHotkey(st) || !!st.mod.instant
 
 // 快捷键可在 ☰ → 快捷键设置 里改：st.hotkey = 当前生效的（settings.hotkeys[id] 覆盖工具自带的默认值，
 // '' = 用户清掉了）；st.hkReg = 实际注册在系统里的那个（没注册是 null）。
 // 录新快捷键期间 hotkeysPaused = true，全部先注销，不然按 Alt+Q 试键会直接触发截图。
 let hotkeysPaused = false
 const defaultHotkey = (st) => st.mod.hotkey || ''
-const wantsHotkey = (st) => !!st.hotkey && st.on && !hotkeysPaused
+const wantsHotkey = (st) => !!st.hotkey && (isInstant(st) || st.on) && !hotkeysPaused
 
 function registerHotkey(id) {
   const st = toolStates.get(id)
@@ -860,8 +862,8 @@ function initTools() {
       toolLog(`初始化工具 ${id} 失败: ${e.message}`)
     }
     st.running = false
-    st.on = hasHotkey(st) ? !off[id] : false
-    if (st.on) registerHotkey(id)
+    st.on = isInstant(st) ? false : !off[id]
+    if (wantsHotkey(st)) registerHotkey(id)
   }
 }
 
@@ -887,7 +889,7 @@ async function runTool(id, opts = {}) {
 async function toggleTool(id) {
   const st = toolStates.get(id)
   if (!st) return null
-  if (!hasHotkey(st)) {
+  if (isInstant(st)) {
     if (isAction(st)) { runTool(id, { fromCard: true }); return { id, on: false, status: st.status } }
     const r = await toggleRun(id)
     return r
@@ -921,7 +923,7 @@ async function toggleRun(id) {
   } catch (e) {
     toolLog(`切换工具 ${id} 出错: ${e.message}`)
   }
-  if (!hasHotkey(st)) st.on = !!st.running
+  if (isInstant(st)) st.on = !!st.running
   pushToolState(id)
   rebuildTrayMenu()
   return { id, on: st.on, running: !!st.running, status: st.status }
@@ -936,7 +938,7 @@ ipcMain.handle('toolbox-list', () => {
     hotkey: st.hotkey || '',
     defaultHotkey: defaultHotkey(st),
     kind: st.mod.kind || 'toggle',
-    instant: !hasHotkey(st),   // 点卡片 = 马上用（没有快捷键）
+    instant: isInstant(st),   // 点卡片 = 马上用
     on: st.on,
     running: !!st.running,
     status: st.status,

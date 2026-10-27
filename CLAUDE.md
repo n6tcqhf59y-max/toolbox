@@ -24,7 +24,7 @@ userData 在 `%APPDATA%\toolbox`（`--verify` 实例用 `toolbox-verify`）。
 有 hotkey 的由外壳注册 globalShortcut；托盘菜单每个工具一个勾选项。
 **动作型工具**（`kind: 'action'`）改导出 `run(opts)`：按一下执行一次，promise 在交互结束（截完/取消）时 resolve。
 卡片没有开关按钮，**两类工具点卡片的意思不一样**（2026-10 用户要求，main.js `hasHotkey` = 工具导出了 hotkey）：
-- **只有截图、选字翻译有快捷键**：点卡片 = 启用/停用（只管快捷键注册与否，关掉的记在 settings.json 的 `hotkeyOff`），用起来靠快捷键 / 托盘。
+- **截图、选字翻译有快捷键**（屏幕翻译也有 Alt+E，但带 `instant: true`，按下一类处理）：点卡片 = 启用/停用（只管快捷键注册与否，关掉的记在 settings.json 的 `hotkeyOff`），用起来靠快捷键 / 托盘。
 - **其它工具一律不设快捷键（tool.js 别再加 hotkey），点卡片 = 马上用**（toolbox-list 里 `instant: true`）：开关型点一下 start、再点 stop
   （`toggleRun`，`st.on` 跟着 `st.running`，卡片颜色 = 在运行）；动作型（录屏 / 录动图）`runTool(fromCard)` 执行一次，卡片只闪光不留颜色，
   录制中主窗口一直藏着，用控制条「停止」结束。快捷键设置面板只列截图、选字翻译；settings.hotkeys 里给其它工具存过的键不再生效。
@@ -53,7 +53,8 @@ transform 过渡期间逐帧 measureCardRects，shader 玻璃才跟得上。动�
 所以 build.js 把 ico 按哈希复制到 `%APPDATA%\toolbox\shortcut-icon-<hash>.ico` 再把快捷方式指过去。换图标别绕开 build.js。
 
 ## 快捷键
-**只有截图 Alt+Q · 选字翻译 Alt+W**（原 Alt+E，2026-10 用户改）（2026-10 起其它工具都去掉了快捷键，点卡片直接用）。
+**截图 Alt+Q · 选字翻译 Alt+W · 屏幕翻译 Alt+E**（选字翻译原 Alt+E，2026-10 用户改；屏幕翻译 2026-10 用户要求加回，其它工具都没有快捷键，点卡片直接用）。
+屏幕翻译导出 `instant: true`：有快捷键但点卡片照样直接开 / 关（main.js `isInstant`），快捷键一直注册着、不受卡片影响。
 **不用 Ctrl+字母**：全局注册会让浏览器/编辑器里的 Ctrl+W/R/T 全部失效（用户已拍板用 Alt）。
 以上是工具自带的默认值，用户可在 ☰ → 快捷键设置 里改：存 settings.json 的 `hotkeys`（只存和默认不同的，'' = 清除），
 主进程 `setToolHotkey` 先查和别的工具撞没撞、再试注册查是否被别的程序占用（恢复默认不查占用）。

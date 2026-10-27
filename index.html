@@ -974,7 +974,7 @@ async function refreshAutostart() {
     menuView.hidden = true
     hkView.hidden = false
     pop.classList.add('wide')
-    render(tools.filter((t) => !t.instant))   // 只有截图、选字翻译有快捷键，其它点卡片直接用
+    render(tools.filter((t) => t.defaultHotkey))   // 只列有快捷键的：截图、选字翻译、屏幕翻译
   }
   function showMenu() {
     stopRec()
