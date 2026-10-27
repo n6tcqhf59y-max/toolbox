@@ -36,8 +36,29 @@ function splitLine(l) {
   });
 }
 
+// 反过来：Windows OCR 也会把一行连贯的字从词距稍大的地方劈成几行（等宽终端字体常见：
+// "…your own code," | "a well-known open source project," | "or work from your"），各自成块就没法和下一行并成一句。
+// 同一水平线上、左右挨着（空隙不超过 splitLine 的切分阈值 0.9 字号）的先接回一行。
+function joinRow(lines) {
+  const ls = lines.slice().sort((a, b) => a.x - b.x);
+  const out = [];
+  for (const l of ls) {
+    const em = lineMetrics(l).em;
+    const p = out.find(o => {
+      const vo = Math.min(o.y + o.h, l.y + l.h) - Math.max(o.y, l.y);
+      const gap = l.x - (o.x + o.w);
+      return vo >= Math.min(o.h, l.h) * 0.5 && gap >= -2 && gap <= Math.max(em, lineMetrics(o).em) * 0.9;
+    });
+    if (!p) { out.push({ ...l }); continue; }
+    const x = p.x, y = Math.min(p.y, l.y), r = l.x + l.w, b = Math.max(p.y + p.h, l.y + l.h);
+    const ws = Array.isArray(p.ws) && Array.isArray(l.ws) ? p.ws.concat(l.ws) : undefined;
+    Object.assign(p, { s: p.s.trim() + ' ' + l.s.trim(), x, y, w: r - x, h: b - y, ws });
+  }
+  return out;
+}
+
 function groupLines(lines) {
-  const ls = lines.flatMap(splitLine).filter(l => shouldTranslate(l.s)).sort((a, b) => a.y - b.y || a.x - b.x);
+  const ls = joinRow(lines).flatMap(splitLine).filter(l => shouldTranslate(l.s)).sort((a, b) => a.y - b.y || a.x - b.x);
   const mets = new Map(ls.map(l => [l, lineMetrics(l)]));
   const em = new Map(ls.map(l => [l, mets.get(l).em])), mid = new Map(ls.map(l => [l, mets.get(l).mid]));
   const used = new Array(ls.length).fill(false);
@@ -80,7 +101,8 @@ function groupLines(lines) {
 // OCR 的行框是贴着笔画的，高度随字母变：同一个 20px 字号，"use some more" 只有 x 高（10px），
 // "Title Text" 是大写高（15px），"quick jumps" 从顶到下伸部（20px）。直接拿框高当字号，译文就忽大忽小。
 // 按这行有没有高字母 / 下伸字母换算回字号（em）。比例是 Segoe UI / Consolas 实测。
-const ASC = /[A-Zbdfhklt0-9!?()\[\]{}\/|'"#$%&@]/, DESC = /[gjpqy]/;
+// 括号、竖线从上伸部一直到下伸部，算两头都有（"team). If not…" 没有 g/p/y，按只有高字母算会把字号放大 40%，和上一行并不了段）
+const ASC = /[A-Zbdfhklt0-9!?()\[\]{}\/|'"#$%&@]/, DESC = /[gjpqy()\[\]{}|]/;
 function lineMetrics(l) {
   const t = l.s.replace(/\s+/g, '');
   const a = ASC.test(t), d = DESC.test(t);
@@ -128,4 +150,4 @@ function makeBlock(grp) {
   return { text, x, y, w: r - x, h: b - y, lh, pitch, mid0: ms[0].mid, n, sure: ms.every(m => m.sure), bg: grp[0].bg, fg: grp[0].fg };
 }
 
-module.exports = { shouldTranslate, groupLines, lineMetrics, splitLine };
+module.exports = { shouldTranslate, groupLines, lineMetrics, splitLine, joinRow };
