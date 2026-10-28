@@ -163,6 +163,10 @@ function onFrame(changed) {
 }
 
 function tick() {
+  // 兜底：画面已经稳了、没有待识别的内容，还挂着「待确认」标记的段落一律放出来，不能让译文一直藏着
+  if (stale.size && workerInfo && !dirtyRows.size && !ocrBusy && !ocrQueue.length && Date.now() - lastFrameAt > 1500) {
+    stale.clear(); render();
+  }
   if (!workerInfo || !dirtyRows.size || ocrBusy || ocrQueue.length) return;
   const now = Date.now();
   if (now - lastFrameAt < SETTLE_MS && now - firstDirtyAt < MAX_WAIT_MS) return;
@@ -257,8 +261,10 @@ function onOcr(m) {
   const alive = new Set(blocks.map(key));
   for (const k of [...stale]) {
     const y = +k.split('|').pop();
-    if (!alive.has(k) || (y >= y0 && y < y1)) stale.delete(k);
+    if (!alive.has(k) || (y >= y0 && y < y1)) { stale.delete(k); continue; }
   }
+  // 多行段落只有下半截在这次识别范围里时，key 里的 y（段首）落在范围外，标记永远摘不掉 → 译文一闪就再也不出现
+  for (const b of blocks) if (b.y < y1 && b.y + b.h > y0) stale.delete(key(b));
   const texts = new Set(blocks.map(b => b.text));
   translator.dropQueued(texts);
   for (const b of blocks) {
