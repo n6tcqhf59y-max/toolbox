@@ -127,7 +127,7 @@ function onWorkerLine(l) {
   let m;
   if (l.startsWith('{"t":"frame"')) {                  // 高频消息，手写解析省掉 JSON 开销没必要，直接 parse
     try { m = JSON.parse(l); } catch { return; }
-    return onFrame(m.changed);
+    return onFrame(asArr(m.changed), asArr(m.moved));
   }
   try { m = JSON.parse(l); } catch { log('worker junk: ' + l.slice(0, 200)); return; }
   if (m.t === 'ready') {
@@ -139,25 +139,25 @@ function onWorkerLine(l) {
   else if (m.t === 'err') log('worker err: ' + m.msg);
 }
 
-function onFrame(changed) {
+function onFrame(changed, moved) {
   if (!workerInfo) return;
-  const { tile, cols } = workerInfo;
-  const set = new Set(changed);
+  const { cols } = workerInfo;
   const now = Date.now();
   for (const t of changed) dirtyRows.add(Math.floor(t / cols));
   if (!firstDirtyAt) firstDirtyAt = now;
   lastFrameAt = now;
-  // 段落覆盖的格子有一半以上变了（滚动、切窗口）→ 先藏起来，免得译文错位挂在旧位置；
-  // 只变一两个格子（光标闪烁、悬停高亮）就不藏，免得整段一闪一闪
+  // 段落里有一行的字本身变了（滚动、改字、切窗口；worker 按笔画比，见 ocr-worker.ps1 StCap.Track）→ 先藏起来，
+  // 免得译文错位挂在旧位置。以前按「段落盖住的格子一半以上变了」判：玻璃 / 半透明窗口身后一变，背景重绘、
+  // 格子全变，字没动也全藏，再等整屏重认 + 重翻，满屏译文大半时间看不见。
+  if (!moved.length) return;
+  const ids = new Set(moved);
+  const mv = lines.filter(l => ids.has(l.id));
+  for (const l of mv) l.moved = true;
   let hid = false;
   for (const b of blocks) {
     const k = key(b);
     if (stale.has(k)) continue;
-    const c0 = Math.floor(b.x / tile), c1 = Math.floor((b.x + b.w) / tile);
-    const r0 = Math.floor(b.y / tile), r1 = Math.floor((b.y + b.h) / tile);
-    let total = 0, hit = 0;
-    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) { total++; if (set.has(r * cols + c)) hit++; }
-    if (hit * 2 >= total) { stale.add(k); hid = true; }
+    if (mv.some(l => overlapY(l, b) > l.h * 0.5 && overlapX(l, b) > l.w * 0.5)) { stale.add(k); hid = true; }
   }
   if (hid) render();
 }
@@ -215,7 +215,7 @@ function pumpOcr() {
   const olds = lines.filter(l => inRange(l, r.y0, r.y1));
   reqRanges.set(id, { ...r, olds });
   ocrBusy = true;
-  const boxes = olds.length ? olds.map(l => `${l.x},${l.y},${l.w},${l.h}`).join(';') : '-';
+  const boxes = olds.length ? olds.map(l => l.id).join(',') : '-';
   send(`ocr ${id} ${r.y0} ${r.y1} ${boxes}`);
 }
 
@@ -223,12 +223,12 @@ const overlapY = (a, b) => Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
 const overlapX = (a, b) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
 const near = (a, b) => Math.abs(a.x - b.x) <= 4 && Math.abs(a.y - b.y) <= 4 && Math.abs(a.w - b.w) <= 6 && Math.abs(a.h - b.h) <= 4;
 
-// 只换掉真变了的行。一行字的像素一点没变（指纹相同）就原样保留上次的识别结果——
+// 只换掉真变了的行。一行字的笔画没变（worker 回传 same[i]，背景重绘不算变）就原样保留上次的识别结果——
 // 同一块字每次 OCR 结果都会有点出入（框差 1~2px、逗号认成句号），以前整条横条全量替换，
 // 旁边一个时钟/光标/悬停高亮就把一整排译文换一遍（重排、重翻、淡入），看着一直在抖。
-function mergeLines(olds, oldHs, fresh) {
+function mergeLines(olds, same, fresh) {
   const kept = [], gone = [];
-  olds.forEach((l, i) => (l.hs && oldHs[i] === l.hs ? kept : gone).push(l));
+  olds.forEach((l, i) => (same[i] === true && !l.moved ? kept : gone).push(l));
   const out = kept.slice();
   for (const n of fresh) {
     const hits = kept.filter(k => overlapY(k, n) > Math.min(k.h, n.h) * 0.5 && overlapX(k, n) > 0);
@@ -239,9 +239,9 @@ function mergeLines(olds, oldHs, fresh) {
       if (n.x >= lo - em && n.x + n.w <= hi + em) continue;
       for (const k of hits) out.splice(out.indexOf(k), 1);
     }
-    // 像素变了但字没变（悬停高亮换了底色）：沿用旧框，译文位置不跳，只更新颜色
-    const same = gone.find(o => o.s === n.s && near(o, n));
-    out.push(same ? { ...n, x: same.x, y: same.y, w: same.w, h: same.h, ws: same.ws, hs: oldHs[olds.indexOf(same)] } : n);
+    // 认出来的字一样、框只差几 px：沿用旧框，译文位置不跳，只更新颜色（id 用新的，worker 按新框盯）
+    const sm = gone.find(o => o.s === n.s && near(o, n));
+    out.push(sm ? { ...n, x: sm.x, y: sm.y, w: sm.w, h: sm.h, ws: sm.ws } : n);
   }
   return out;
 }
@@ -257,6 +257,7 @@ function onOcr(m) {
   const oldSet = new Set(olds);
   lines = lines.filter(l => !oldSet.has(l)).concat(merged);
   blocks = groupLines(lines);
+  send(`keep ${lines.length ? lines.map(l => l.id).join(',') : '-'}`);   // worker 只盯还在用的行
   // 重新识别过的区域，旧的「待确认」标记作废
   const alive = new Set(blocks.map(key));
   for (const k of [...stale]) {

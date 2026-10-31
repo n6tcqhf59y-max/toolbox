@@ -5,11 +5,13 @@
 #
 # 协议（每行一条，UTF-8 JSON / 纯文本命令）：
 #   stdout → {"t":"ready", W,H,tile,cols,rows,lang}
-#            {"t":"frame", "changed":[tileIndex,...]}         截到的画面和上一帧不同（按 tile 比较）
-#            {"t":"ocr", "req":k, "y0":..,"y1":.., "lines":[{s,x,y,w,h,bg,fg}]}  坐标是屏幕物理像素
+#            {"t":"frame", "changed":[tileIndex,...], "moved":[id,...]}
+#                 changed = 和上一帧不同的 tile（按像素比较）；moved = 字本身变了的行（见 StCap.Track）
+#            {"t":"ocr", "req":k, "y0":..,"y1":.., "lines":[{id,s,x,y,w,h,bg,fg,ws}], "olds":[bool...]}  坐标是屏幕物理像素
 #            {"t":"err", "msg":...}
-#            每行带 hs = 行框像素指纹；olds = 命令里传来的旧行框在这一帧的指纹（顺序对应）
-#   stdin  ← "ocr <req> <y0> <y1> [x,y,w,h;x,y,w,h...]"   识别最近一帧里 [y0,y1) 这条横条（全宽），可附旧行框
+#            每行带 id = worker 记下的这行字样（之后每帧盯着它）；olds = 命令里传来的旧行 id 在这一帧字是不是原样（顺序对应）
+#   stdin  ← "ocr <req> <y0> <y1> [id,id,...]"   识别最近一帧里 [y0,y1) 这条横条（全宽），可附横条里旧行的 id
+#            "keep id,id,..."                    只留这些行，其余的不再盯
 #            "pause" / "resume" / "quit"
 #
 # 截屏用 GDI CopyFromScreen：设了 WDA_EXCLUDEFROMCAPTURE 的窗口（翻译浮层自己）不会被截进来，
@@ -102,6 +104,85 @@ public class StCap {
         return s.ToString("x16");
     }
 
+    // ---- 盯行：字本身变没变 ----
+    // 为什么不比像素：玻璃 / 半透明窗口（Claude Code 这类）身后一变，整块窗口背景重绘，字底下的颜色、
+    // 字边缘的抗锯齿像素全跟着变，字一笔没动。按像素判 = 满屏译文一直被藏起来等重认重翻
+    // （实测一秒里 58 段只剩 6 段在显示，用户看到的就是"很多英文没翻"）。
+    // 所以每行记一张「离背景多远」的图（亮度差，背景亮度取行框外一圈的中位数，背景变亮变暗会跟着走），
+    // 比较时只数明确翻转的像素：原来是笔画（差 > 64）现在成了背景（< 24），或反过来；中间的抗锯齿边缘不算。
+    // 按约一个字高的宽度分格，任何一格翻转数过线就算这行变了（改一个数字也抓得到）。
+    class Rec { public int X, Y, W, H; public byte[] D; public bool Moved; }
+    System.Collections.Generic.Dictionary<int, Rec> recs = new System.Collections.Generic.Dictionary<int, Rec>();
+    int nextId = 1;
+
+    int Lum(int x, int y) {
+        if (x < 0) x = 0; if (y < 0) y = 0; if (x >= W) x = W - 1; if (y >= H) y = H - 1;
+        int i = (y * W + x) * 4;
+        return (Frame[i] * 29 + Frame[i + 1] * 150 + Frame[i + 2] * 77) >> 8;
+    }
+    int BgLum(int x, int y, int w, int h) {
+        var v = new System.Collections.Generic.List<int>();
+        for (int xx = x - 2; xx <= x + w + 1; xx += 2) { v.Add(Lum(xx, y - 2)); v.Add(Lum(xx, y + h + 1)); }
+        for (int yy = y; yy < y + h; yy += 2) { v.Add(Lum(x - 2, yy)); v.Add(Lum(x + w + 1, yy)); }
+        v.Sort();
+        return v[v.Count / 2];
+    }
+    byte[] DMap(int x, int y, int w, int h) {
+        int bg = BgLum(x, y, w, h);
+        var d = new byte[w * h];
+        for (int yy = 0; yy < h; yy++) for (int xx = 0; xx < w; xx++) d[yy * w + xx] = (byte)Math.Min(255, Math.Abs(Lum(x + xx, y + yy) - bg));
+        return d;
+    }
+    bool Changed(Rec r) {
+        var cur = DMap(r.X, r.Y, r.W, r.H);
+        int cell = Math.Max(8, r.H);
+        int lim = Math.Max(4, cell * r.H * 3 / 100);
+        for (int c0 = 0; c0 < r.W; c0 += cell) {
+            int c1 = Math.Min(r.W, c0 + cell), n = 0;
+            for (int yy = 0; yy < r.H; yy++) for (int xx = c0; xx < c1; xx++) {
+                int a = r.D[yy * r.W + xx], b = cur[yy * r.W + xx];
+                if ((a > 64 && b < 24) || (a < 24 && b > 64)) n++;
+            }
+            if (n >= lim) return true;
+        }
+        return false;
+    }
+    public int Track(int x, int y, int w, int h) {
+        x = Math.Max(0, Math.Min(W - 1, x)); y = Math.Max(0, Math.Min(H - 1, y));
+        w = Math.Max(1, Math.Min(W - x, w)); h = Math.Max(1, Math.Min(H - y, h));
+        var r = new Rec { X = x, Y = y, W = w, H = h };
+        r.D = DMap(x, y, w, h);
+        int id = nextId++;
+        recs[id] = r;
+        return id;
+    }
+    public void Keep(string ids) {
+        var keep = new System.Collections.Generic.HashSet<int>();
+        if (ids != null && ids != "-") foreach (var t in ids.Split(',')) { int v; if (int.TryParse(t, out v)) keep.Add(v); }
+        var drop = new System.Collections.Generic.List<int>();
+        foreach (var k in recs.Keys) if (!keep.Contains(k)) drop.Add(k);
+        foreach (var k in drop) recs.Remove(k);
+    }
+    // 这行从记下到现在（这一帧）字没变过
+    public bool Same(int id) {
+        Rec r;
+        if (!recs.TryGetValue(id, out r) || r.Moved) return false;
+        if (Changed(r)) { r.Moved = true; return false; }
+        return true;
+    }
+    // 画面有变化时查一遍所有盯着的行，返回刚变了的 id（逗号分隔，每行只报一次），没有返回 null
+    public string Moved() {
+        StringBuilder sb = null;
+        foreach (var kv in recs) {
+            var r = kv.Value;
+            if (r.Moved || !Changed(r)) continue;
+            r.Moved = true;
+            if (sb == null) sb = new StringBuilder(); else sb.Append(',');
+            sb.Append(kv.Key);
+        }
+        return sb == null ? null : sb.ToString();
+    }
+
     int Px(int x, int y) {
         if (x < 0) x = 0; if (y < 0) y = 0; if (x >= W) x = W - 1; if (y >= H) y = H - 1;
         int i = (y * W + x) * 4;
@@ -187,13 +268,10 @@ $paused = $false
 
 function Do-Ocr([int]$req, [int]$y0, [int]$y1, [string]$boxes) {
     $y0 = [Math]::Max(0, $y0); $y1 = [Math]::Min($cap.H, $y1)
-    # 旧行在这一帧里的像素指纹（和识别同一帧），顺序同传进来的 boxes
+    # 旧行在这一帧里字是不是原样（和识别同一帧），顺序同传进来的 id
     $olds = @()
     if ($boxes -and $boxes -ne '-') {
-        foreach ($bx in $boxes.Split(';')) {
-            $v = $bx.Split(',')
-            $olds += , $cap.Hash([int]$v[0], [int]$v[1], [int]$v[2], [int]$v[3])
-        }
+        foreach ($id in $boxes.Split(',')) { $olds += , $cap.Same([int]$id) }
     }
     $lines = @()
     if ($y1 - $y0 -ge 8) {
@@ -214,7 +292,7 @@ function Do-Ocr([int]$req, [int]$y0, [int]$y1, [string]$boxes) {
             $x = [int]$minX; $y = [int]$minY + $y0; $w2 = [int]($maxX - $minX); $h = [int]($maxY - $minY)
             $c = $cap.Colors($x, $y, $w2, $h).Split(',')
             # ws = 每个词的横向位置：layout.js 用它把同一行里隔得很远的几块字（导航栏）切开
-            $lines += , @{ s = $ln.Text; x = $x; y = $y; w = $w2; h = $h; bg = $c[0]; fg = $c[1]; ws = $ws; hs = $cap.Hash($x, $y, $w2, $h) }
+            $lines += , @{ s = $ln.Text; x = $x; y = $y; w = $w2; h = $h; bg = $c[0]; fg = $c[1]; ws = $ws; id = $cap.Track($x, $y, $w2, $h) }
         }
     }
     Emit @{ t = 'ocr'; req = $req; y0 = $y0; y1 = $y1; lines = $lines; olds = $olds }
@@ -232,11 +310,15 @@ while ($true) {
                 'pause' { $paused = $true }
                 'resume' { $paused = $false }
                 'ocr' { Do-Ocr ([int]$p[1]) ([int]$p[2]) ([int]$p[3]) $(if ($p.Count -gt 4) { $p[4] } else { '-' }) }
+                'keep' { $cap.Keep($(if ($p.Count -gt 1) { $p[1] } else { '-' })) }
             }
         }
         if (-not $paused) {
             $ch = $cap.Grab()
-            if ($null -ne $ch) { [Console]::Out.WriteLine('{"t":"frame","changed":[' + $ch + ']}'); [Console]::Out.Flush() }
+            if ($null -ne $ch) {
+                $mv = $cap.Moved()
+                [Console]::Out.WriteLine('{"t":"frame","changed":[' + $ch + '],"moved":[' + $mv + ']}'); [Console]::Out.Flush()
+            }
         }
     } catch {
         Emit @{ t = 'err'; msg = "$($_.Exception.Message)" }

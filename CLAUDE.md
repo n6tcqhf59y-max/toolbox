@@ -111,9 +111,12 @@ Chromium 里那路麦克风只量音量给控制条（loopback `micMix: false`�
 ocr-worker.ps1（常驻 PowerShell：截屏 + 64px 格子比对 + Windows OCR）→ layout.js（行并段落）
 → translator.js（必应网页翻译 + userData/translate-cache.json）→ overlay.html（透明、点击穿透、
 排除出截图的全屏浮层）。只管主显示器。
-**防抖：只换真变了的行**（tool.js `mergeLines`）。脏格子触发的是整条横条重识别，但 ocr 命令附带横条里旧行的框，
-worker 用同一帧算每个框的像素指纹（StCap.Hash）回传 `olds`；指纹和该行上次的 `hs` 相同 = 一个像素没变 → 保留旧识别结果，
-新 OCR 认到同位置的行丢掉（明显更宽、后面接了新字的除外）。像素变了但文字相同、框差几 px（悬停换底色）→ 沿用旧框只换颜色。
+**防抖：只换真变了的行，只藏字真变了的段**（2026-11）。worker 给每个识别出的行记一张「离背景多远」的亮度差图（StCap.Track，行带 `id`），
+每帧有变化就逐行比（StCap.Moved）：只数明确翻转的像素（差 >64 ↔ <24，抗锯齿边缘不算），按一个字高分格、任一格过 3% 就算变 → frame 消息 `moved`。
+tool.js onFrame **只按 moved 藏段**（以前按「段落格子一半变了」：Claude Code 这种玻璃窗口身后一变整块背景重绘，字没动也全藏，
+实测一秒里 58 段只剩 6 段在显示 = 用户说的"很多英文没翻"；改后稳定 40/53，剩下的是拼音/乱码）。**别改回按像素 / 格子判**。
+重识别时 ocr 命令带横条里旧行的 id，worker 回 `olds`（同一帧字是否原样）→ 原样的保留旧识别结果，新 OCR 认到同位置的行丢掉
+（明显更宽、后面接了新字的除外）；识别完 `keep` 告诉 worker 还在用哪些 id。文字相同、框差几 px → 沿用旧框只换颜色。
 浮层里暂时不在列表的段先 visibility:hidden 留 5 秒，原样回来不重建、不重放淡入。
 开 / 关时弹 _lib/notice 胶囊提示（开 = 绿勾、关 = `icon:'off'` 灰叉），只在导出的 start/stop 里弹，显示器变化内部重启不弹；
 提示窗同样排除出截图，免得被 OCR 读进去。
