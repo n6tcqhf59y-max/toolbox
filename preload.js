@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('glass', {
 contextBridge.exposeInMainWorld('toolbox', {
   list: () => ipcRenderer.invoke('toolbox-list'),
   toggle: (id) => ipcRenderer.invoke('toolbox-toggle', id),
+  cardMenu: (id) => ipcRenderer.invoke('toolbox-card-menu', id),
   run: (id) => ipcRenderer.invoke('toolbox-run', id),
   setHotkey: (id, accel) => ipcRenderer.invoke('toolbox-set-hotkey', id, accel),
   setOrder: (order) => ipcRenderer.invoke('toolbox-set-order', order),

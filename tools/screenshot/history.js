@@ -67,7 +67,7 @@ function openHistory(opts = {}) {
     x: Math.round(wa.x + (wa.width - W) / 2), y: Math.round(wa.y + (wa.height - H) / 2), width: W, height: H,
     minWidth: 520, minHeight: 360,
     show: false, frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
-    title: '历史钉图',
+    title: '截图历史',
     webPreferences: { preload: path.join(__dirname, 'history-preload.js'), contextIsolation: true },
   })
   win.loadFile(path.join(__dirname, 'history.html'))

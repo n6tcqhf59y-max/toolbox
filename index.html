@@ -1025,6 +1025,7 @@ function renderTool(t) {
     ref.pendTimer = setTimeout(() => { card.classList.remove('pending'); setOn(ref, !!ref.data.on) }, 4000)
     window.toolbox.toggle(t.id)
   })
+  card.addEventListener('contextmenu', (e) => { e.preventDefault(); window.toolbox.cardMenu(t.id) })
   if (t.kind === 'action') card.classList.add('action')
   top.appendChild(icon)
   const shine = document.createElement('span')

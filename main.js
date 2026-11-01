@@ -944,6 +944,20 @@ ipcMain.handle('toolbox-list', () => {
     status: st.status,
   }))
 })
+// 工具导出 menuItems / menuAction 时，托盘菜单和卡片右键菜单多出这些项
+function toolMenuItems(id, st) {
+  if (!Array.isArray(st.mod.menuItems) || typeof st.mod.menuAction !== 'function') return []
+  return st.mod.menuItems.map((m) => ({
+    label: '    ' + m.label,
+    click: () => { try { st.mod.menuAction(m.id) } catch (e) { st.ctx && st.ctx.log && st.ctx.log('菜单项失败: ' + e.message) } },
+  }))
+}
+ipcMain.handle('toolbox-card-menu', (_e, id) => {
+  const st = toolStates.get(id)
+  if (!st) return
+  const items = toolMenuItems(id, st).map((m) => ({ ...m, label: m.label.trim() }))
+  if (items.length) Menu.buildFromTemplate(items).popup({ window: win })
+})
 ipcMain.handle('toolbox-toggle', (_e, id) => toggleTool(id))
 ipcMain.handle('toolbox-run', (_e, id) => { runTool(id, { fromCard: true }) })
 ipcMain.handle('toolbox-set-hotkey', (_e, id, accel) => setToolHotkey(id, accel))
@@ -1002,6 +1016,9 @@ function rebuildTrayMenu() {
     const label = (st.mod.name || id) + (st.hotkey ? `  ${st.hotkey}` : '')
     if (isAction(st)) return { label, click: () => runTool(id) }
     return { label, type: 'checkbox', checked: !!st.running, click: () => toggleRun(id) }
+  }).flatMap((item, i) => {
+    const [id, st] = Array.from(toolStates.entries())[i]
+    return [item, ...toolMenuItems(id, st)]
   })
   const menu = Menu.buildFromTemplate([
     ...toolItems,

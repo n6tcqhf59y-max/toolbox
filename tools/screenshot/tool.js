@@ -5,7 +5,7 @@
 //   钉在屏幕上  → 选区浮起来，变成一个置顶小窗（见 pin.js），并记进钉图历史（history.js）。
 //   画图        → 选区定住后按钮条前面的工具：矩形 / 圆圈 / 箭头 / 画笔 / 文字 + 颜色、粗细、撤销（picker 的 draw 选项），
 //                 之后复制 / 钉图 / 翻译 / 保存拿到的都是画好的图
-//                 悬停弹菜单：查看历史钉图
+//                 历史（钉过 / 复制过的图）：托盘菜单、卡片右键「截图历史…」
 // 回车 / Ctrl+C = 复制；框选中再按一次截图快捷键（默认 Alt+Q）= 翻译；Esc / 右键 取消。复制、保存成功在屏幕正上方弹提示（_lib/notice）。
 
 const path = require('path')
@@ -37,9 +37,7 @@ async function run() {
       display, image: grabbing, draw: true,
       buttons: [
         { id: 'translate', label: '翻译', icon: 'translate', anim: 'lift', ...(hk ? { key: hk, keyGlobal: false } : {}) },
-        { id: 'pin', label: '钉在屏幕上', icon: 'pin', anim: 'lift', menu: [
-          { id: 'pin-history', label: '查看历史钉图', icon: 'history' },
-        ] },
+        { id: 'pin', label: '钉在屏幕上', icon: 'pin', anim: 'lift' },
         { id: 'copy', label: '复制', icon: 'copy', anim: 'flash', primary: true, key: 'CommandOrControl+C', menu: [
           { id: 'save-desktop', label: '保存到桌面', icon: 'desktop', anim: 'flash' },
           { id: 'save-as', label: '另存为…', icon: 'folder' },
@@ -47,13 +45,13 @@ async function run() {
       ],
     })
     if (!res) return
-    if (res.action === 'pin-history') { res.close(); openHistoryWindow(); return }
     const image = await grabbing
     // 画过图：页面已经把截图和画的内容合成好了（尺寸和 crop 出来的一样）
     let shot = res.annotated ? nativeImage.createFromDataURL(res.annotated) : null
     if (!shot || shot.isEmpty()) shot = image.crop(res.phys)
     if (res.action === 'copy') {
       clipboard.writeImage(shot)
+      history.record(shot, res.rect)   // 复制的也进历史（没复制没钉的不留）
       res.close()
       showNotice({ text: '截图已复制到剪贴板', display })
     } else if (res.action === 'pin' || res.action === 'translate') {
@@ -154,5 +152,8 @@ module.exports = {
   },
   warmup,
   run,
+  // 外壳在托盘菜单和卡片右键菜单里列出这些项
+  menuItems: [{ id: 'history', label: '截图历史…' }],
+  menuAction(id) { if (id === 'history') openHistoryWindow() },
   dispose() { closeAllPins(); translate.flush() },
 }
