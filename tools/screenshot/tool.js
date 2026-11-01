@@ -153,7 +153,7 @@ module.exports = {
   warmup,
   run,
   // 外壳在托盘菜单和卡片右键菜单里列出这些项
-  menuItems: [{ id: 'history', label: '截图历史…' }],
+  menuItems: [{ id: 'history', label: '截图历史', icon: '🕘' }],
   menuAction(id) { if (id === 'history') openHistoryWindow() },
   dispose() { closeAllPins(); translate.flush() },
 }

@@ -31,15 +31,13 @@
   }
   .bar .x:hover { background: rgba(255,90,90,0.75); color: #fff; }
 
-  .grid {
-    flex: 1; overflow-y: auto; padding: 18px 20px 24px;
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px;
-    align-content: start;
-  }
+  /* 瀑布流：图按自己的比例排，宽的、长的、方的都能看全 */
+  .grid { flex: 1; overflow-y: auto; padding: 18px 20px 24px; column-width: 250px; column-gap: 16px; }
   .grid::-webkit-scrollbar { width: 10px; }
   .grid::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 5px; border: 3px solid transparent; background-clip: content-box; }
 
   .card {
+    break-inside: avoid; margin: 0 0 16px;
     border-radius: 12px; cursor: pointer; overflow: hidden;
     background: rgba(255,255,255,0.05);
     box-shadow: inset 0 0 0 1px rgba(255,255,255,0.07);
@@ -53,24 +51,19 @@
     box-shadow: inset 0 0 0 1.5px rgba(120,185,255,0.75), 0 12px 26px rgba(0,0,0,0.45);
   }
   .card:active { transform: scale(.97); }
-  .thumb {
-    height: 170px; overflow: hidden; display: grid; place-items: center;
-    background:
-      repeating-conic-gradient(rgba(255,255,255,0.04) 0 25%, transparent 0 50%) 0 0 / 16px 16px,
-      rgba(0,0,0,0.25);
-  }
+  .thumb { overflow: hidden; line-height: 0; background: rgba(0,0,0,0.25); }
   .thumb img {
-    max-width: 100%; max-height: 100%; display: block;
+    width: 100%; height: auto; max-height: 420px; object-fit: cover; object-position: top; display: block;
     transition: transform .35s cubic-bezier(.25,.8,.3,1);
   }
   /* 悬停放大看清 */
-  .card:hover .thumb img { transform: scale(1.12); }
+  .card:hover .thumb img { transform: scale(1.05); }
   .meta { display: flex; justify-content: space-between; align-items: baseline; padding: 9px 12px 10px; }
   .time { font-size: 13px; font-weight: 600; }
   .size { font-size: 11px; color: rgba(255,255,255,0.45); }
 
   .empty {
-    grid-column: 1 / -1; margin-top: 120px; text-align: center; color: rgba(255,255,255,0.45); font-size: 14px; line-height: 1.9;
+    column-span: all; margin-top: 120px; text-align: center; color: rgba(255,255,255,0.45); font-size: 14px; line-height: 1.9;
   }
 </style>
 </head>
@@ -95,7 +88,7 @@ function render(list) {
   document.getElementById('count').textContent = list.length ? `最近 ${list.length} 张 · 点击重新钉到屏幕上` : ''
   grid.innerHTML = ''
   if (!list.length) {
-    grid.innerHTML = '<div class="empty">还没有钉过图<br>截图时点「钉在屏幕上」，这里就会记下来</div>'
+    grid.innerHTML = '<div class="empty">还没有记录<br>截图时点「钉在屏幕上」或「复制」，这里就会记下来</div>'
     return
   }
   list.forEach((e, i) => {

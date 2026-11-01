@@ -171,6 +171,17 @@
   .hk-msg.warn { color: #ffcf7a; }
   .hk-msg.ok { color: #7fe0a8; }
   .hk-tip { margin-top: 10px; font-size: 12px; line-height: 1.6; color: rgba(255,255,255,0.5); }
+  /* 卡片右键菜单：和 ☰ 面板同一套玻璃，从点击处弹开 */
+  .menupop.ctxpop { width: 188px; min-height: 0; padding: 8px; border-radius: 14px; background: rgba(16,20,28,0.62); transform-origin: var(--ox, 0) var(--oy, 0); }
+  .menupop.ctxpop .mp-item { height: 38px; opacity: 0; }
+  .menupop.ctxpop.opening { animation: ctxIn .34s cubic-bezier(.3,1.35,.5,1) both; }
+  .menupop.ctxpop.opening .mp-item { animation: ctxItem .3s cubic-bezier(.3,1.2,.5,1) both; animation-delay: calc(.06s + var(--i, 0) * .045s); }
+  .menupop.ctxpop.show:not(.opening) .mp-item { opacity: 1; }
+  .menupop.ctxpop.closing { animation: ctxOut .16s cubic-bezier(.4,0,1,1) both; }
+  .menupop.ctxpop.closing .mp-item { opacity: 1; }
+  @keyframes ctxIn { 0% { opacity: 0; transform: scale(.82); } 100% { opacity: 1; transform: none; } }
+  @keyframes ctxOut { 0% { opacity: 1; transform: none; } 100% { opacity: 0; transform: scale(.92); } }
+  @keyframes ctxItem { 0% { opacity: 0; transform: translateY(-5px); } 100% { opacity: 1; transform: none; } }
   .menupop.opening { animation: popIn .30s cubic-bezier(.32,1.12,.5,1) both; }
   .menupop.closing { animation: popOut .18s cubic-bezier(.4,0,1,1) both; }
   @keyframes popIn {
@@ -360,6 +371,8 @@
     <div class="hk-tip">点快捷键后直接按新组合（要带 Alt / Ctrl / Win，或用 F1–F12）<br>Esc 取消 · Backspace 清除这个快捷键</div>
   </div>
 </div>
+
+<div class="menupop ctxpop glass-el" id="ctxPop"></div>
 
 <div class="controls">
   <button class="ctl" id="btnMin" title="Minimize">
@@ -837,6 +850,48 @@ document.querySelectorAll('.rz').forEach((el) => {
   window.addEventListener('resize', () => { if (open) place() })
 })()
 
+// --- 卡片右键菜单：玻璃面板从点击处弹开，菜单项依次浮出 ----------------------
+const ctxPop = document.getElementById('ctxPop')
+let ctxOpen = false, ctxAnimating = false
+function ctxFollow() { measureCardRects(); if (ctxAnimating) requestAnimationFrame(ctxFollow) }
+function openCtx(t, x, y) {
+  ctxPop.innerHTML = ''
+  t.menu.forEach((m, i) => {
+    const b = document.createElement('button')
+    b.className = 'mp-item'
+    b.style.setProperty('--i', i)
+    b.innerHTML = '<span class="ic"></span><span class="lb"></span>'
+    b.querySelector('.ic').textContent = m.icon || '•'
+    b.querySelector('.lb').textContent = m.label
+    b.addEventListener('click', (e) => { e.stopPropagation(); closeCtx(); window.toolbox.menuAction(t.id, m.id) })
+    ctxPop.appendChild(b)
+  })
+  ctxPop.classList.remove('closing', 'opening')
+  ctxPop.classList.add('show')
+  const w = ctxPop.offsetWidth, h = ctxPop.offsetHeight
+  const left = Math.max(8, Math.min(x, innerWidth - w - 8)), top = Math.max(8, Math.min(y, innerHeight - h - 8))
+  ctxPop.style.left = left + 'px'; ctxPop.style.top = top + 'px'
+  ctxPop.style.setProperty('--ox', (x - left) + 'px'); ctxPop.style.setProperty('--oy', (y - top) + 'px')
+  void ctxPop.offsetWidth
+  ctxPop.classList.add('opening')
+  ctxOpen = true; ctxAnimating = true; ctxFollow()
+}
+function closeCtx() {
+  if (!ctxOpen) return
+  ctxOpen = false
+  ctxPop.classList.remove('opening'); ctxPop.classList.add('closing')
+  ctxAnimating = true; ctxFollow()
+}
+ctxPop.addEventListener('animationend', (e) => {
+  if (e.animationName === 'ctxOut' && !ctxOpen) ctxPop.classList.remove('show', 'closing')
+  else if (e.animationName === 'ctxIn') ctxPop.classList.remove('opening')
+  if (e.target === ctxPop) { ctxAnimating = false; measureCardRects() }
+})
+document.addEventListener('mousedown', (e) => { if (ctxOpen && !ctxPop.contains(e.target)) closeCtx() }, true)
+addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCtx() })
+addEventListener('blur', closeCtx)
+document.getElementById('content').addEventListener('scroll', closeCtx)
+
 // 开机启动开关的当前状态（菜单打开时调用）
 async function refreshAutostart() {
   const el = document.getElementById('mpAutostart')
@@ -1025,7 +1080,7 @@ function renderTool(t) {
     ref.pendTimer = setTimeout(() => { card.classList.remove('pending'); setOn(ref, !!ref.data.on) }, 4000)
     window.toolbox.toggle(t.id)
   })
-  card.addEventListener('contextmenu', (e) => { e.preventDefault(); window.toolbox.cardMenu(t.id) })
+  card.addEventListener('contextmenu', (e) => { e.preventDefault(); if (t.menu && t.menu.length) openCtx(t, e.clientX, e.clientY) })
   if (t.kind === 'action') card.classList.add('action')
   top.appendChild(icon)
   const shine = document.createElement('span')
