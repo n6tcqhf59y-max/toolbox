@@ -77,13 +77,12 @@ function wire() {
     const to = { x: pin.initial.x, y: pin.initial.y, w: pin.baseW, h: pin.baseH }
     // 只有页面已经把第一帧摆到缩略图时才用覆盖窗飞入；否则直接落到正常钉图尺寸，避免全屏空窗或看不见的图。
     const canFly = !!(pin.popFrom && info && info.fly)
-    if (canFly) {
-      pin.win.setBounds(coverRect(pin.popFrom, to))
-      pin.flying = true
-    } else {
-      setContent(pin, to.x, to.y, to.w, to.h) // 副屏缩放比不同，show 后再校一次
-      pin.flying = false
+    // 飞入模式：窗口创建时已经设置为 coverRect，这里不要再设置，避免抖动
+    // 普通模式：需要设置到正常尺寸（副屏缩放比不同，show 后再校一次）
+    if (!canFly) {
+      setContent(pin, to.x, to.y, to.w, to.h)
     }
+    pin.flying = canFly
     // 位置设置好后，等一个事件循环再显示，避免抖动
     setImmediate(() => {
       if (pin.win.isDestroyed()) return
