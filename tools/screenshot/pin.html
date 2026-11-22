@@ -26,10 +26,8 @@
     82%  { transform: scale(.99, 1.02); }
     100% { opacity: 1; transform: none; }
   }
-  /* 飞入：初始不可见，添加 fly-on 类后显示并飞入。settled 后去掉 fly-on，frame 保持可见。 */
-  body.pop.from .frame { opacity: 0; will-change: transform; }
-  body.pop.from.fly-on .frame,
-  body.pop.from.settled .frame { opacity: 1; }
+  /* 飞入：摆好位置后一直可见（窗口本身是隐藏的），show 后立即播放飞入动画。 */
+  body.pop.from .frame { opacity: 1; will-change: transform; }
   body.closing .frame { animation: jellyOut .38s cubic-bezier(.32,.02,.4,1) both !important; }
   @keyframes jellyOut {
     0%   { opacity: 1; transform: none; }
@@ -114,7 +112,6 @@ function resetFrameLayout() {
   settleLayout = false
   flyArmed = null
   document.body.classList.add('settled')
-  document.body.classList.remove('fly-on')
   frame.style.inset = ''
   frame.style.left = frame.style.top = frame.style.width = frame.style.height = ''
   frame.style.transform = 'none'
@@ -173,7 +170,6 @@ function applySettledLayout() {
   frame.style.opacity = ''
   frame.style.transformOrigin = ''
   document.body.classList.add('settled')
-  document.body.classList.remove('fly-on')
 }
 addEventListener('resize', () => { if (settleLayout) applySettledLayout() })
 
@@ -209,7 +205,6 @@ function armFly(info) {
   frame.style.transformOrigin = '50% 50%'
   frame.style.filter = 'none'
   paintFly(loc, 0, 0, 0)
-  document.body.classList.add('fly-on')
   return true
 }
 async function finishSettle() {
@@ -231,7 +226,9 @@ async function playFly(info) {
     return
   }
   flying = true
-  const dur = 400, t0 = performance.now()
+  // 确保窗口已经完全显示，等一帧
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  const dur = 420, t0 = performance.now()
   await new Promise((resolve) => {
     const step = (now) => {
       if (!flying) { resolve(); return }
@@ -261,15 +258,21 @@ if (window.pin.onShown) {
     if (popped) return
     popped = true
     document.body.classList.add('in')
-    if ((info && info.fly) || flyArmed) playFly(info && info.fly ? info : null)
+    // 飞入动画立即开始，不等待
+    if ((info && info.fly) || flyArmed) {
+      requestAnimationFrame(() => playFly(info && info.fly ? info : null))
+    }
   })
 }
 setTimeout(() => {
   if (popped) return
   popped = true
   document.body.classList.add('in')
-  if (flyArmed) playFly(null)
-  else document.body.classList.add('settled')
+  if (flyArmed) {
+    requestAnimationFrame(() => playFly(null))
+  } else {
+    document.body.classList.add('settled')
+  }
 }, 160)
 
 function close() {
