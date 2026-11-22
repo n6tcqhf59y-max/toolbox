@@ -84,22 +84,26 @@ function wire() {
       setContent(pin, to.x, to.y, to.w, to.h) // 副屏缩放比不同，show 后再校一次
       pin.flying = false
     }
-    pin.win.showInactive()
-    pin.win.focus()
-    const wb = pin.win.getBounds()
-    try {
-      pin.win.webContents.send('pin-shown', {
-        fly: canFly,
-        pop: !!pin.pop,
-        pad: PAD,
-        win: { x: wb.x, y: wb.y, width: wb.width, height: wb.height },
-        from: canFly ? pin.popFrom : null,
-        to,
-      })
-    } catch {}
-    if (pin.onShown) { pin.onShown(); pin.onShown = null }
-    if (pin.autoTranslate) { pin.autoTranslate = false; translate(pin) }
-    recognizeText(pin)
+    // 位置设置好后，等一个事件循环再显示，避免抖动
+    setImmediate(() => {
+      if (pin.win.isDestroyed()) return
+      pin.win.show()
+      pin.win.focus()
+      const wb = pin.win.getBounds()
+      try {
+        pin.win.webContents.send('pin-shown', {
+          fly: canFly,
+          pop: !!pin.pop,
+          pad: PAD,
+          win: { x: wb.x, y: wb.y, width: wb.width, height: wb.height },
+          from: canFly ? pin.popFrom : null,
+          to,
+        })
+      } catch {}
+      if (pin.onShown) { pin.onShown(); pin.onShown = null }
+      if (pin.autoTranslate) { pin.autoTranslate = false; translate(pin) }
+      recognizeText(pin)
+    })
   })
 
   ipcMain.handle('pin-settle', (e) => {

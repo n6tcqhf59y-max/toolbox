@@ -226,8 +226,12 @@ async function playFly(info) {
     return
   }
   flying = true
-  // 确保窗口已经完全显示，等一帧
-  await new Promise(resolve => requestAnimationFrame(resolve))
+  // 确保窗口已经完全显示并稳定，等待多帧
+  await new Promise(resolve => requestAnimationFrame(() =>
+    requestAnimationFrame(() =>
+      requestAnimationFrame(resolve)
+    )
+  ))
   const dur = 420, t0 = performance.now()
   await new Promise((resolve) => {
     const step = (now) => {
