@@ -4,109 +4,661 @@
 <meta charset="utf-8">
 <title>截图历史</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; }
-  body { font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #f4f7fc; }
-  .panel {
-    position: absolute; inset: 10px; border-radius: 18px; overflow: hidden;
-    display: flex; flex-direction: column;
-    background: rgba(20,24,33,0.94);
-    box-shadow:
-      inset 0 1.5px 0 rgba(255,255,255,0.16),
-      inset 0 0 0 1px rgba(255,255,255,0.09),
-      0 10px 30px rgba(0,0,0,0.45);
-    animation: panelIn .32s cubic-bezier(.3,1.25,.5,1) both;
-  }
-  @keyframes panelIn { from { opacity: 0; transform: translateY(14px) scale(.97); } }
-  .bar {
-    flex: none; height: 52px; display: flex; align-items: center; gap: 10px; padding: 0 12px 0 20px;
-    -webkit-app-region: drag;
-    border-bottom: 1px solid rgba(255,255,255,0.07);
-  }
-  .bar h1 { margin: 0; font-size: 15px; font-weight: 600; }
-  .bar .count { font-size: 12px; color: rgba(255,255,255,0.5); }
-  .bar .sp { flex: 1; }
-  .bar .x {
-    -webkit-app-region: no-drag; width: 32px; height: 32px; border: 0; border-radius: 9px;
-    background: transparent; color: rgba(255,255,255,0.6); font-size: 15px; cursor: pointer;
-  }
-  .bar .x:hover { background: rgba(255,90,90,0.75); color: #fff; }
+  /* 和其它工具同一套玻璃：#gl 的 shader 画本体，背景 = 壁纸贴图按窗口位置采样。四周 PAD 放投影，透明处鼠标穿透。 */
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; cursor: default; }
+  body { font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #eef2f8; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+  #ui { position: fixed; inset: 0; }
 
-  /* 瀑布流：图按自己的比例排，宽的、长的、方的都能看全 */
-  .grid { flex: 1; overflow-y: auto; padding: 18px 20px 24px; column-width: 250px; column-gap: 16px; }
-  .grid::-webkit-scrollbar { width: 10px; }
-  .grid::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 5px; border: 3px solid transparent; background-clip: content-box; }
+  .glass {
+    position: absolute; overflow: hidden; border-radius: 20px; opacity: 0;
+    box-shadow: 0 16px 40px rgba(0,0,0,0.32), 0 2px 8px rgba(0,0,0,0.18);
+    display: flex; flex-direction: column;
+  }
+  .glass.on { opacity: 1; }
+  .glass.leave { opacity: 0; transition: opacity .16s ease; }
+  .glass::after {
+    content: ''; position: absolute; top: 0; bottom: 0; width: 40%; left: -45%; pointer-events: none;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.55), transparent); opacity: 0;
+  }
+  .glass.sweep::after { animation: sweep .55s cubic-bezier(.4,0,.2,1) both; }
+  @keyframes sweep { 0% { left: -45%; opacity: 0; } 20% { opacity: 1; } 100% { left: 105%; opacity: 0; } }
+
+  .inner {
+    flex: 1; min-height: 0; display: flex; flex-direction: column;
+    opacity: 0; transform: translateY(-6px);
+    transition: opacity .22s ease, transform .3s cubic-bezier(.2,1,.3,1);
+    pointer-events: none;
+  }
+  .glass.open .inner { opacity: 1; transform: none; pointer-events: auto; }
+
+  .bar {
+    flex: none; height: 56px; display: flex; align-items: center; gap: 10px; padding: 0 14px 0 22px;
+    cursor: grab;
+  }
+  .bar:active { cursor: grabbing; }
+  .bar h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: .04em; }
+  .bar .count { font-size: 13px; color: rgba(255,255,255,0.5); }
+  .bar .sp { flex: 1; }
+
+  /* 窗口按钮：和主窗口 .controls / .ctl 同一套（index.html） */
+  .controls {
+    position: relative; z-index: 12; display: flex; gap: 4px;
+    pointer-events: auto;
+    --ink: rgba(255,255,255,0.92);
+    --ink-shadow: drop-shadow(0 1px 2px rgba(0,0,0,0.5)) drop-shadow(0 0 3px rgba(0,0,0,0.3));
+  }
+  .ctl {
+    width: 34px; height: 34px; padding: 0;
+    background: transparent; border: 0; cursor: pointer;
+    border-radius: 9px; transition: background 130ms ease;
+  }
+  .ctl svg { width: 100%; height: 100%; display: block; filter: var(--ink-shadow); transition: filter .3s ease; }
+  .ctl svg path, .ctl svg rect {
+    fill: none; stroke: var(--ink);
+    stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round;
+    transition: stroke .3s ease;
+  }
+  .ctl:hover { background: rgba(255,255,255,0.14); }
+  .ctl.close:hover { background: rgba(232,68,54,0.85); }
+  .ctl.close:hover svg path { stroke: rgba(255,255,255,0.96); }
+  .ctl:active { transform: translateY(1px); }
+
+  /* 缩放手柄骑在玻璃外沿（含圆角外侧那一点 PAD），避免 border-radius 把角落命中裁掉。 */
+  .rz { position: absolute; z-index: 8; }
+  .rz.n  { top: 20px;    left: 38px; right: 38px; height: 8px;  cursor: ns-resize; }
+  .rz.s  { bottom: 20px; left: 38px; right: 38px; height: 8px;  cursor: ns-resize; }
+  .rz.w  { left: 20px;   top: 38px;  bottom: 38px; width: 8px;  cursor: ew-resize; }
+  .rz.e  { right: 20px;  top: 38px;  bottom: 38px; width: 8px;  cursor: ew-resize; }
+  .rz.nw { top: 20px;    left: 20px;  width: 16px; height: 16px; cursor: nwse-resize; }
+  .rz.ne { top: 20px;    right: 20px; width: 16px; height: 16px; cursor: nesw-resize; }
+  .rz.sw { bottom: 20px; left: 20px;  width: 16px; height: 16px; cursor: nesw-resize; }
+  .rz.se { bottom: 20px; right: 20px; width: 16px; height: 16px; cursor: nwse-resize; }
+
+  .grid-wrap {
+    position: relative;
+    flex: 1; min-height: 0;
+    display: flex; flex-direction: column;
+  }
+  .grid {
+    flex: 1; min-height: 0; overflow: auto;
+    padding: 8px 24px 28px;
+  }
+  /* 原生条只保留 16px 热区，视觉滑块用自定义层，才能做宽度过渡（webkit 伪元素不能 transition）。 */
+  .grid::-webkit-scrollbar { width: 16px; height: 16px; }
+  .grid::-webkit-scrollbar-track,
+  .grid::-webkit-scrollbar-thumb { background: transparent; border: 0; }
+
+  .sb {
+    position: absolute; top: 8px; bottom: 16px; right: 0;
+    width: 16px; pointer-events: none; z-index: 5;
+  }
+  .sb-thumb {
+    position: absolute; right: 2px; width: 6px;
+    border-radius: 8px;
+    background: rgba(255,255,255,0.22);
+    transition: width .22s ease-out, background-color .22s ease-out;
+  }
+  .sb.hot .sb-thumb,
+  .sb.hold .sb-thumb {
+    width: 12px;
+    background: rgba(255,255,255,0.42);
+  }
+
+  #board { position: relative; width: 100%; min-height: 100%; }
 
   .card {
-    break-inside: avoid; margin: 0 0 16px;
-    border-radius: 12px; cursor: pointer; overflow: hidden;
-    background: rgba(255,255,255,0.05);
-    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.07);
-    transition: transform .22s cubic-bezier(.3,1.3,.5,1), box-shadow .22s ease, background .22s ease;
+    position: absolute;
+    border-radius: 10px; overflow: hidden; cursor: pointer; line-height: 0;
+    background: rgba(0,0,0,0.18);
+    box-shadow: 0 8px 20px rgba(0,0,0,0.28), inset 0 0 0 1px rgba(255,255,255,0.12);
     opacity: 0; animation: cardIn .38s cubic-bezier(.3,1.2,.5,1) both;
   }
-  @keyframes cardIn { from { opacity: 0; transform: translateY(10px) scale(.96); } to { opacity: 1; transform: none; } }
+  @keyframes cardIn { from { opacity: 0; transform: translateY(10px) scale(.97); } to { opacity: 1; transform: none; } }
   .card:hover {
     transform: translateY(-3px);
-    background: rgba(120,185,255,0.12);
-    box-shadow: inset 0 0 0 1.5px rgba(120,185,255,0.75), 0 12px 26px rgba(0,0,0,0.45);
+    box-shadow: 0 14px 28px rgba(0,0,0,0.4), inset 0 0 0 1.5px rgba(120,185,255,0.7);
   }
-  .card:active { transform: scale(.97); }
-  .thumb { overflow: hidden; line-height: 0; background: rgba(0,0,0,0.25); }
-  .thumb img {
-    width: 100%; height: auto; max-height: 420px; object-fit: cover; object-position: top; display: block;
-    transition: transform .35s cubic-bezier(.25,.8,.3,1);
-  }
-  /* 悬停放大看清 */
-  .card:hover .thumb img { transform: scale(1.05); }
-  .meta { display: flex; justify-content: space-between; align-items: baseline; padding: 9px 12px 10px; }
-  .time { font-size: 13px; font-weight: 600; }
-  .size { font-size: 11px; color: rgba(255,255,255,0.45); }
+  .card:active { transform: scale(.98); }
+  .card img { display: block; width: 100%; height: 100%; object-fit: fill; }
 
   .empty {
-    column-span: all; margin-top: 120px; text-align: center; color: rgba(255,255,255,0.45); font-size: 14px; line-height: 1.9;
+    margin: 120px auto 0; text-align: center; color: rgba(255,255,255,0.5); font-size: 14px; line-height: 1.9;
+    width: 100%;
   }
 </style>
 </head>
 <body>
-<div class="panel">
-  <div class="bar"><h1>截图历史</h1><span class="count" id="count"></span><span class="sp"></span><button class="x" id="x" title="关闭 (Esc)">✕</button></div>
-  <div class="grid" id="grid"></div>
+<canvas id="gl"></canvas>
+<div id="ui">
+  <div class="glass" id="panel">
+    <div class="inner" id="inner">
+      <div class="bar" id="bar">
+        <h1>截图历史</h1>
+        <span class="count" id="count"></span>
+        <span class="sp"></span>
+        <div class="controls" id="controls">
+          <button class="ctl" id="btnMin" title="最小化">
+            <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+          </button>
+          <button class="ctl close" id="btnClose" title="关闭 (Esc)">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="grid-wrap" id="gridWrap">
+        <div class="grid" id="grid"><div id="board"></div></div>
+        <div class="sb" id="sb" aria-hidden="true"><div class="sb-thumb" id="sbThumb"></div></div>
+      </div>
+    </div>
+  </div>
+  <div class="rz n" data-edge="n"></div>
+  <div class="rz s" data-edge="s"></div>
+  <div class="rz w" data-edge="w"></div>
+  <div class="rz e" data-edge="e"></div>
+  <div class="rz nw" data-edge="nw"></div>
+  <div class="rz ne" data-edge="ne"></div>
+  <div class="rz sw" data-edge="sw"></div>
+  <div class="rz se" data-edge="se"></div>
 </div>
-<script>
-const grid = document.getElementById('grid')
-const p = (n) => String(n).padStart(2, '0')
-function fmt(t) {
-  const d = new Date(t), now = new Date()
-  const hm = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
-  if (d.toDateString() === now.toDateString()) return '今天 ' + hm
-  const y = new Date(now); y.setDate(now.getDate() - 1)
-  if (d.toDateString() === y.toDateString()) return '昨天 ' + hm
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`
+
+<script id="vs" type="x-shader/x-vertex">
+attribute vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+</script>
+<script id="fs" type="x-shader/x-fragment">
+precision highp float;
+uniform sampler2D uBg;
+uniform vec2  uRes;
+uniform vec2  uWinPos;
+uniform vec2  uScreenSize;
+#define N 2
+uniform vec4  uR[N];
+uniform float uRad[N];
+uniform float uAlpha[N];
+uniform int   uCount;
+uniform float uThick;
+uniform float uRefract;
+uniform float uBlur;
+uniform float uTint;
+uniform float uCA;
+
+float sdRB(vec2 p, vec2 b, float r) {
+  vec2 q = abs(p) - b + r;
+  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
 }
+vec3 bg(vec2 f) { vec2 sp = uWinPos + vec2(f.x, uRes.y - f.y); return texture2D(uBg, sp / uScreenSize).rgb; }
+vec3 bgBlur(vec2 f, float r) {
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 12; i++) {
+    float a = float(i) * 2.39996;
+    float rr = r * sqrt((float(i) + 0.5) / 12.0);
+    acc += bg(f + vec2(cos(a), sin(a)) * rr);
+  }
+  return acc / 12.0;
+}
+
+void main() {
+  vec2 f = gl_FragCoord.xy;
+  float d = 1e9, rad = 0.0, al = 0.0;
+  vec2 c = vec2(0.0), h = vec2(1.0);
+  for (int i = 0; i < N; i++) {
+    if (i < uCount) {
+      float r = min(uRad[i], min(uR[i].z, uR[i].w));
+      float di = sdRB(f - uR[i].xy, uR[i].zw, r);
+      if (di < d) { d = di; c = uR[i].xy; h = uR[i].zw; rad = r; al = uAlpha[i]; }
+    }
+  }
+  if (d > 1.5 || al <= 0.0) { gl_FragColor = vec4(0.0); return; }
+  vec2 p = f - c;
+  float e = 1.0;
+  vec2 g = normalize(vec2(
+    sdRB(p + vec2(e, 0.0), h, rad) - sdRB(p - vec2(e, 0.0), h, rad),
+    sdRB(p + vec2(0.0, e), h, rad) - sdRB(p - vec2(e, 0.0), h, rad)
+  ) + 1e-6);
+  float th = min(uThick, min(h.x, h.y));
+  float t = clamp(-d / th, 0.0, 1.0);
+  float bend = pow(1.0 - t, 3.0);
+  vec2 off = g * bend * uRefract;
+  float blur = uBlur * (0.45 + 0.55 * t);
+  vec3 col;
+  col.r = bgBlur(f + off * (1.0 + uCA), blur).r;
+  col.g = bgBlur(f + off,               blur).g;
+  col.b = bgBlur(f + off * (1.0 - uCA), blur).b;
+  col = mix(col, vec3(0.05, 0.07, 0.11), uTint);
+  vec3 L = normalize(vec3(-0.45, 0.75, 0.62));
+  vec3 Nn = normalize(vec3(g * bend * 1.7, 1.0));
+  col += pow(max(dot(Nn, L), 0.0), 22.0) * 0.55 * bend;
+  col += bend * 0.08;
+  gl_FragColor = vec4(col, smoothstep(1.5, -1.5, d) * al);
+}
+</script>
+
+<script>
+const $ = (id) => document.getElementById(id)
+const PAD = 24, RADIUS = 20
+const panel = $('panel'), bar = $('bar'), grid = $('grid')
+
+const glCv = $('gl')
+const gl = glCv.getContext('webgl', { alpha: true, premultipliedAlpha: false, antialias: false })
+let prog = null, tex = null, U = null, geo = { winPos: [0, 0], screenSize: [1920, 1080] }
+const GLASS = { thick: 20, refract: 30, preBlur: 16, blur: 3, tint: 0.5, ca: 0.3 }
+const dpr = () => window.devicePixelRatio || 1
+
+function buildGL() {
+  if (!gl) return
+  const sh = (type, src) => {
+    const s = gl.createShader(type)
+    gl.shaderSource(s, src); gl.compileShader(s)
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s))
+    return s
+  }
+  try {
+    prog = gl.createProgram()
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, $('vs').text))
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, $('fs').text))
+    gl.linkProgram(prog)
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog))
+    gl.useProgram(prog)
+  } catch (e) { console.error('shader', e); prog = null; return }
+  const buf = gl.createBuffer()
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf)
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
+  const aPos = gl.getAttribLocation(prog, 'aPos')
+  gl.enableVertexAttribArray(aPos)
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0)
+  gl.enable(gl.BLEND)
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+  tex = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, tex)
+  for (const [k, v] of [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR]])
+    gl.texParameteri(gl.TEXTURE_2D, k, v)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([40, 46, 60, 255]))
+  const loc = (n) => gl.getUniformLocation(prog, n)
+  U = { res: loc('uRes'), winPos: loc('uWinPos'), screen: loc('uScreenSize'), r: loc('uR'), rad: loc('uRad'), alpha: loc('uAlpha'), count: loc('uCount'),
+        thick: loc('uThick'), refract: loc('uRefract'), blur: loc('uBlur') }
+  gl.uniform1i(loc('uBg'), 0)
+  gl.uniform1f(loc('uTint'), GLASS.tint)
+  gl.uniform1f(loc('uCA'), GLASS.ca)
+}
+
+function setBackground(dataURL) {
+  if (!gl || !prog) return
+  const img = new Image()
+  img.onload = () => {
+    const bw = Math.max(1, Math.round(img.width / 2)), bh = Math.max(1, Math.round(img.height / 2))
+    const r = Math.ceil(GLASS.preBlur * dpr() / 2), p = r * 3
+    const padCv = document.createElement('canvas')
+    padCv.width = bw + p * 2; padCv.height = bh + p * 2
+    const pc = padCv.getContext('2d')
+    pc.drawImage(img, p, p, bw, bh)
+    pc.drawImage(padCv, p, p, 1, bh, 0, p, p, bh)
+    pc.drawImage(padCv, p + bw - 1, p, 1, bh, p + bw, p, p, bh)
+    pc.drawImage(padCv, 0, p, bw + p * 2, 1, 0, 0, bw + p * 2, p)
+    pc.drawImage(padCv, 0, p + bh - 1, bw + p * 2, 1, 0, p + bh, bw + p * 2, p)
+    const blurCv = document.createElement('canvas')
+    blurCv.width = bw; blurCv.height = bh
+    const bc = blurCv.getContext('2d')
+    bc.filter = `blur(${r}px)`
+    bc.drawImage(padCv, -p, -p)
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, blurCv)
+    lastSig = ''
+  }
+  img.src = dataURL
+}
+
+let lastSig = ''
+function frame() {
+  requestAnimationFrame(frame)
+  if (!prog) return
+  const d = dpr()
+  const w = Math.round(innerWidth * d), h = Math.round(innerHeight * d)
+  if (glCv.width !== w || glCv.height !== h) { glCv.width = w; glCv.height = h; lastSig = '' }
+  const r = panel.getBoundingClientRect()
+  const cs = getComputedStyle(panel)
+  const o = parseFloat(cs.opacity)
+  const rs = [], rad = [], al = []
+  if (r.width >= 1 && r.height >= 1 && o > 0.001) {
+    rs.push((r.left + r.width / 2) * d, (innerHeight - r.top - r.height / 2) * d, r.width / 2 * d, r.height / 2 * d)
+    rad.push(parseFloat(cs.borderTopLeftRadius) * d); al.push(o)
+  }
+  const sig = rs.map((v) => v.toFixed(1)).join(',') + '|' + rad.join(',') + '|' + al.map((v) => v.toFixed(3)).join(',') + '|' + geo.winPos.join(',') + '|' + geo.screenSize.join(',')
+  if (sig === lastSig) return
+  lastSig = sig
+  gl.viewport(0, 0, w, h)
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT)
+  if (!al.length) return
+  while (rs.length < 8) rs.push(0)
+  while (rad.length < 2) { rad.push(0); al.push(0) }
+  gl.uniform2f(U.res, w, h)
+  gl.uniform2f(U.winPos, geo.winPos[0], geo.winPos[1])
+  gl.uniform2f(U.screen, geo.screenSize[0], geo.screenSize[1])
+  gl.uniform1f(U.thick, GLASS.thick * d)
+  gl.uniform1f(U.refract, GLASS.refract * d)
+  gl.uniform1f(U.blur, GLASS.blur * d)
+  gl.uniform4fv(U.r, new Float32Array(rs))
+  gl.uniform1fv(U.rad, new Float32Array(rad))
+  gl.uniform1fv(U.alpha, new Float32Array(al))
+  gl.uniform1i(U.count, al.length)
+  gl.drawArrays(gl.TRIANGLES, 0, 3)
+}
+buildGL()
+requestAnimationFrame(frame)
+window.ph.onBg((d) => setBackground(d.dataURL))
+window.ph.onGeo((g) => { geo = g; lastSig = '' })
+
+function layoutGlass() {
+  panel.style.left = PAD + 'px'
+  panel.style.top = PAD + 'px'
+  panel.style.width = Math.max(1, innerWidth - PAD * 2) + 'px'
+  panel.style.height = Math.max(1, innerHeight - PAD * 2) + 'px'
+  panel.style.borderRadius = RADIUS + 'px'
+}
+layoutGlass()
+
+const board = $('board')
+const GAP = 16
+// 大图（长边 >= 1200，如全屏/大窗口）约 50% 放入；4K 等极端大图再把长边限制在 1400。
+// 小图（长边 < 280）略放大，长边向 320 靠拢，最多 1.35 倍，不会被拉成半幅全屏那么大。
+// 中等图保持原尺寸。不按窗口做全局缩放，放不下就滚动。
+const LARGE_LONG = 1200
+const SCALE_LARGE = 0.5
+const MAX_LONG = 1400
+const SMALL_LONG = 280
+const SMALL_TARGET = 320
+const MAX_UP = 1.35
+let entries = []
+let cards = []
+const openingIds = new Set()
+
+// 天际线装箱：按照片顺序，优先塞到最靠上、再靠左的空隙，不按整齐行列卡槽。
+function packSkyline(boxes, width, gap) {
+  if (width < 1) return { places: [], height: 0 }
+  const skyline = [{ x: 0, y: 0, w: width }]
+
+  function heightAt(x, w) {
+    let y = 0
+    const r = x + w
+    for (const s of skyline) {
+      if (s.x < r && s.x + s.w > x) y = Math.max(y, s.y)
+    }
+    return y
+  }
+  function find(w) {
+    let bestX = 0, bestY = Infinity
+    const seen = new Set()
+    const candidates = [0]
+    for (const s of skyline) candidates.push(s.x)
+    for (const x of candidates) {
+      if (seen.has(x) || x + w > width) continue
+      seen.add(x)
+      const y = heightAt(x, w)
+      if (y < bestY || (y === bestY && x < bestX)) { bestX = x; bestY = y }
+    }
+    if (bestY === Infinity) return { x: 0, y: heightAt(0, Math.min(w, width)) }
+    return { x: bestX, y: bestY }
+  }
+  function raise(x, w, newY) {
+    const end = Math.min(width, x + w)
+    x = Math.max(0, x)
+    if (end <= x) return
+    const next = []
+    for (const s of skyline) {
+      const sEnd = s.x + s.w
+      if (sEnd <= x || s.x >= end) { next.push({ x: s.x, y: s.y, w: s.w }); continue }
+      if (s.x < x) next.push({ x: s.x, y: s.y, w: x - s.x })
+      if (sEnd > end) next.push({ x: end, y: s.y, w: sEnd - end })
+    }
+    next.push({ x, y: newY, w: end - x })
+    next.sort((a, b) => a.x - b.x)
+    skyline.length = 0
+    for (const s of next) {
+      if (s.w <= 0) continue
+      const last = skyline[skyline.length - 1]
+      if (last && last.y === s.y && last.x + last.w === s.x) last.w += s.w
+      else skyline.push(s)
+    }
+  }
+
+  const places = []
+  let height = 0
+  for (const b of boxes) {
+    const w = Math.min(Math.max(1, b.w), width)
+    const h = w === b.w ? Math.max(1, b.h) : Math.max(1, Math.round(b.h * (w / b.w)))
+    const pos = find(w)
+    places.push({ x: pos.x, y: pos.y, w, h })
+    raise(pos.x, w + gap, pos.y + h + gap)
+    height = Math.max(height, pos.y + h)
+  }
+  return { places, height }
+}
+
+function natOf(e, img) {
+  const w = Number(e.width) || (img && img.naturalWidth) || 0
+  const h = Number(e.height) || (img && img.naturalHeight) || 0
+  if (!w || !h) return null
+  return { w, h }
+}
+
+function boxSize(n) {
+  const w = n.w, h = n.h
+  const long = Math.max(w, h)
+  let s
+  if (long >= LARGE_LONG) s = SCALE_LARGE
+  else if (long < SMALL_LONG) s = Math.min(MAX_UP, SMALL_TARGET / Math.max(long, 1))
+  else s = 1
+  let dw = w * s, dh = h * s
+  const L = Math.max(dw, dh)
+  if (L > MAX_LONG) {
+    const k = MAX_LONG / L
+    dw *= k; dh *= k
+  }
+  return { w: Math.max(1, Math.round(dw)), h: Math.max(1, Math.round(dh)) }
+}
+
+function layoutCards() {
+  if (!cards.length) {
+    board.style.height = ''
+    syncSb()
+    return
+  }
+  const cs = getComputedStyle(grid)
+  const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight)
+  const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom)
+  const areaW = Math.max(1, Math.floor(grid.clientWidth - padX))
+  const areaH = Math.max(1, Math.floor(grid.clientHeight - padY))
+  const nats = cards.map((c) => natOf(c.entry, c.img) || { w: 240, h: 160 })
+  const packed = packSkyline(nats.map(boxSize), areaW, GAP)
+  board.style.height = Math.max(areaH, packed.height) + 'px'
+  packed.places.forEach((p, i) => {
+    const el = cards[i].el
+    el.style.left = p.x + 'px'
+    el.style.top = p.y + 'px'
+    el.style.width = p.w + 'px'
+    el.style.height = p.h + 'px'
+  })
+  syncSb()
+}
+
 function render(list) {
   list = list.slice().sort((a, b) => b.time - a.time)
-  document.getElementById('count').textContent = list.length ? `最近 ${list.length} 张 · 点击重新钉到屏幕上` : ''
-  grid.innerHTML = ''
+  entries = list
+  $('count').textContent = list.length ? list.length + ' 张' : ''
+  board.innerHTML = ''
+  cards = []
   if (!list.length) {
-    grid.innerHTML = '<div class="empty">还没有记录<br>截图时点「钉在屏幕上」或「复制」，这里就会记下来</div>'
+    board.style.height = ''
+    board.innerHTML = '<div class="empty">还没有记录<br>截图时点「钉在屏幕上」或「复制」，这里就会记下来</div>'
     return
   }
   list.forEach((e, i) => {
     const card = document.createElement('div')
     card.className = 'card'
-    card.style.animationDelay = Math.min(i, 16) * 0.025 + 's'
-    card.innerHTML = '<div class="thumb"><img></div><div class="meta"><span class="time"></span><span class="size"></span></div>'
-    card.querySelector('img').src = e.src
-    card.querySelector('.time').textContent = fmt(e.time)
-    card.querySelector('.size').textContent = `${e.width} × ${e.height}`
-    card.addEventListener('click', () => window.ph.open(e.id))
-    grid.appendChild(card)
+    card.style.animationDelay = Math.min(i, 20) * 0.02 + 's'
+    const img = document.createElement('img')
+    img.src = e.src
+    img.onload = () => {
+      if (img.naturalWidth && img.naturalHeight) {
+        e.width = e.width || img.naturalWidth
+        e.height = e.height || img.naturalHeight
+        schedulePack()
+      }
+    }
+    card.appendChild(img)
+    card.addEventListener('click', (ev) => {
+      // detail>1 是双击的第二次 click，不能再钉一张；短时间内同一 id 也忽略。
+      if (ev.detail > 1 || openingIds.has(e.id)) return
+      openingIds.add(e.id)
+      setTimeout(() => openingIds.delete(e.id), 600)
+      const r = card.getBoundingClientRect()
+      window.ph.open(e.id, { x: r.left, y: r.top, w: r.width, h: r.height })
+    })
+    card.addEventListener('dblclick', (ev) => { ev.preventDefault(); ev.stopPropagation() })
+    board.appendChild(card)
+    cards.push({ el: card, img, entry: e })
   })
+  layoutCards()
 }
+
+let packTimer = 0
+function schedulePack() {
+  if (packTimer) cancelAnimationFrame(packTimer)
+  packTimer = requestAnimationFrame(() => { packTimer = 0; layoutCards() })
+}
+
 window.ph.list().then(render)
 window.ph.onList(render)
-document.getElementById('x').onclick = () => window.ph.close()
-addEventListener('keydown', (e) => { if (e.key === 'Escape') window.ph.close() })
+
+function reveal() {
+  layoutGlass()
+  panel.classList.remove('open', 'leave', 'on', 'sweep')
+  panel.classList.add('on')
+  const t1 = 220, t2 = 360
+  const a = panel.animate([
+    { opacity: 0, transform: 'translateY(16px) scale(.98)', offset: 0 },
+    { opacity: 1, transform: 'none', offset: 1 },
+  ], { duration: t1 + t2, easing: 'cubic-bezier(.2,1.1,.3,1)' })
+  setTimeout(() => panel.classList.add('sweep'), t1 * 0.4)
+  setTimeout(() => { panel.classList.add('open'); schedulePack() }, t1)
+  a.onfinish = () => panel.classList.remove('sweep')
+}
+window.ph.onReveal(() => reveal())
+
+addEventListener('resize', () => { layoutGlass(); schedulePack() })
+
+function leave() {
+  panel.classList.add('leave')
+  setTimeout(() => window.ph.close(), 170)
+}
+
+let holding = false
+function bindCtl(id, fn) {
+  const el = $(id)
+  const go = (e) => {
+    if (e.button != null && e.button !== 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.stopImmediatePropagation) e.stopImmediatePropagation()
+    fn()
+  }
+  el.addEventListener('pointerdown', go)
+  el.addEventListener('click', go)
+}
+bindCtl('btnClose', leave)
+bindCtl('btnMin', () => {
+  window.ph.act('passthrough', { value: false })
+  window.ph.act('min')
+})
+
+bar.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || e.target.closest('button')) return
+  e.preventDefault()
+  bar.setPointerCapture(e.pointerId)
+  holding = true
+  window.ph.act('drag', { value: true })
+  const up = () => {
+    holding = false
+    bar.removeEventListener('pointerup', up)
+    bar.removeEventListener('pointercancel', up)
+    window.ph.act('drag', { value: false })
+  }
+  bar.addEventListener('pointerup', up)
+  bar.addEventListener('pointercancel', up)
+})
+
+for (const el of document.querySelectorAll('.rz')) {
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return
+    e.preventDefault(); e.stopPropagation()
+    el.setPointerCapture(e.pointerId)
+    holding = true
+    window.ph.act('resize', { value: true, edge: el.dataset.edge })
+    const up = () => {
+      holding = false
+      el.removeEventListener('pointerup', up)
+      el.removeEventListener('pointercancel', up)
+      window.ph.act('resize', { value: false })
+    }
+    el.addEventListener('pointerup', up)
+    el.addEventListener('pointercancel', up)
+  })
+}
+
+let through = null
+document.addEventListener('mousemove', (e) => {
+  if (holding) {
+    if (through) { through = false; window.ph.act('passthrough', { value: false }) }
+    return
+  }
+  const over = !!(e.target.closest && (e.target.closest('.glass') || e.target.closest('.rz')))
+  if (over === !through) return
+  through = !over
+  window.ph.act('passthrough', { value: through })
+})
+addEventListener('keydown', (e) => { if (e.key === 'Escape') leave() })
+addEventListener('contextmenu', (e) => e.preventDefault())
+
+// 自定义滑块跟原生滚动同步；热区悬停/拖动时宽度和颜色用 CSS 过渡变粗。
+const sb = $('sb'), sbThumb = $('sbThumb')
+function syncSb() {
+  if (!sb || !sbThumb) return
+  const sh = grid.scrollHeight, ch = grid.clientHeight, st = grid.scrollTop
+  if (sh <= ch + 1) { sb.style.display = 'none'; return }
+  sb.style.display = ''
+  const track = sb.clientHeight
+  const h = Math.max(32, (ch / sh) * track)
+  const maxTop = Math.max(0, track - h)
+  const top = maxTop * (st / Math.max(1, sh - ch))
+  sbThumb.style.height = h + 'px'
+  sbThumb.style.top = top + 'px'
+}
+function onBar(e) {
+  const r = grid.getBoundingClientRect()
+  return e.clientX >= r.right - 18
+}
+function onScrollHot(e) {
+  if (!sb.classList.contains('hold')) sb.classList.toggle('hot', onBar(e))
+}
+grid.addEventListener('scroll', syncSb, { passive: true })
+addEventListener('resize', syncSb)
+if (window.ResizeObserver) new ResizeObserver(syncSb).observe(grid)
+grid.addEventListener('pointermove', onScrollHot)
+grid.addEventListener('pointerleave', () => { if (!sb.classList.contains('hold')) sb.classList.remove('hot') })
+grid.addEventListener('pointerdown', (e) => {
+  if (!onBar(e)) return
+  sb.classList.add('hold', 'hot')
+  const up = (ev) => {
+    sb.classList.remove('hold')
+    if (!onBar(ev)) sb.classList.remove('hot')
+    removeEventListener('pointerup', up)
+    removeEventListener('pointercancel', up)
+  }
+  addEventListener('pointerup', up)
+  addEventListener('pointercancel', up)
+})
+syncSb()
+
 </script>
 </body>
 </html>

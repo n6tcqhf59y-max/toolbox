@@ -1,0 +1,112 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>截图历史</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+  body { font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #f4f7fc; }
+  .panel {
+    position: absolute; inset: 10px; border-radius: 18px; overflow: hidden;
+    display: flex; flex-direction: column;
+    background: rgba(20,24,33,0.94);
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,0.16),
+      inset 0 0 0 1px rgba(255,255,255,0.09),
+      0 10px 30px rgba(0,0,0,0.45);
+    animation: panelIn .32s cubic-bezier(.3,1.25,.5,1) both;
+  }
+  @keyframes panelIn { from { opacity: 0; transform: translateY(14px) scale(.97); } }
+  .bar {
+    flex: none; height: 52px; display: flex; align-items: center; gap: 10px; padding: 0 12px 0 20px;
+    -webkit-app-region: drag;
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+  }
+  .bar h1 { margin: 0; font-size: 15px; font-weight: 600; }
+  .bar .count { font-size: 12px; color: rgba(255,255,255,0.5); }
+  .bar .sp { flex: 1; }
+  .bar .x {
+    -webkit-app-region: no-drag; width: 32px; height: 32px; border: 0; border-radius: 9px;
+    background: transparent; color: rgba(255,255,255,0.6); font-size: 15px; cursor: pointer;
+  }
+  .bar .x:hover { background: rgba(255,90,90,0.75); color: #fff; }
+
+  /* 瀑布流：图按自己的比例排，宽的、长的、方的都能看全 */
+  .grid { flex: 1; overflow-y: auto; padding: 18px 20px 24px; column-width: 250px; column-gap: 16px; }
+  .grid::-webkit-scrollbar { width: 10px; }
+  .grid::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 5px; border: 3px solid transparent; background-clip: content-box; }
+
+  .card {
+    break-inside: avoid; margin: 0 0 16px;
+    border-radius: 12px; cursor: pointer; overflow: hidden;
+    background: rgba(255,255,255,0.05);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.07);
+    transition: transform .22s cubic-bezier(.3,1.3,.5,1), box-shadow .22s ease, background .22s ease;
+    opacity: 0; animation: cardIn .38s cubic-bezier(.3,1.2,.5,1) both;
+  }
+  @keyframes cardIn { from { opacity: 0; transform: translateY(10px) scale(.96); } to { opacity: 1; transform: none; } }
+  .card:hover {
+    transform: translateY(-3px);
+    background: rgba(120,185,255,0.12);
+    box-shadow: inset 0 0 0 1.5px rgba(120,185,255,0.75), 0 12px 26px rgba(0,0,0,0.45);
+  }
+  .card:active { transform: scale(.97); }
+  .thumb { overflow: hidden; line-height: 0; background: rgba(0,0,0,0.25); }
+  .thumb img {
+    width: 100%; height: auto; max-height: 420px; object-fit: cover; object-position: top; display: block;
+    transition: transform .35s cubic-bezier(.25,.8,.3,1);
+  }
+  /* 悬停放大看清 */
+  .card:hover .thumb img { transform: scale(1.05); }
+  .meta { display: flex; justify-content: space-between; align-items: baseline; padding: 9px 12px 10px; }
+  .time { font-size: 13px; font-weight: 600; }
+  .size { font-size: 11px; color: rgba(255,255,255,0.45); }
+
+  .empty {
+    column-span: all; margin-top: 120px; text-align: center; color: rgba(255,255,255,0.45); font-size: 14px; line-height: 1.9;
+  }
+</style>
+</head>
+<body>
+<div class="panel">
+  <div class="bar"><h1>截图历史</h1><span class="count" id="count"></span><span class="sp"></span><button class="x" id="x" title="关闭 (Esc)">✕</button></div>
+  <div class="grid" id="grid"></div>
+</div>
+<script>
+const grid = document.getElementById('grid')
+const p = (n) => String(n).padStart(2, '0')
+function fmt(t) {
+  const d = new Date(t), now = new Date()
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+  if (d.toDateString() === now.toDateString()) return '今天 ' + hm
+  const y = new Date(now); y.setDate(now.getDate() - 1)
+  if (d.toDateString() === y.toDateString()) return '昨天 ' + hm
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`
+}
+function render(list) {
+  list = list.slice().sort((a, b) => b.time - a.time)
+  document.getElementById('count').textContent = list.length ? `最近 ${list.length} 张 · 点击重新钉到屏幕上` : ''
+  grid.innerHTML = ''
+  if (!list.length) {
+    grid.innerHTML = '<div class="empty">还没有记录<br>截图时点「钉在屏幕上」或「复制」，这里就会记下来</div>'
+    return
+  }
+  list.forEach((e, i) => {
+    const card = document.createElement('div')
+    card.className = 'card'
+    card.style.animationDelay = Math.min(i, 16) * 0.025 + 's'
+    card.innerHTML = '<div class="thumb"><img></div><div class="meta"><span class="time"></span><span class="size"></span></div>'
+    card.querySelector('img').src = e.src
+    card.querySelector('.time').textContent = fmt(e.time)
+    card.querySelector('.size').textContent = `${e.width} × ${e.height}`
+    card.addEventListener('click', () => window.ph.open(e.id))
+    grid.appendChild(card)
+  })
+}
+window.ph.list().then(render)
+window.ph.onList(render)
+document.getElementById('x').onclick = () => window.ph.close()
+addEventListener('keydown', (e) => { if (e.key === 'Escape') window.ph.close() })
+</script>
+</body>
+</html>

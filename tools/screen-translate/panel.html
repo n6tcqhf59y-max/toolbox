@@ -297,9 +297,16 @@ function leave() {
   panel.classList.add('leave')
   setTimeout(() => window.vd.act('quit'), 170)
 }
-$('close').addEventListener('click', leave)
-// 开关：按下就触发（状态推送会重绘，别等 click）
-$('sw').addEventListener('click', () => window.vd.act('toggle'))
+// 开关 / 关闭：用 pointerdown。窗口 focusable:false，click 在 Windows 上经常发不出来
+function press(el, fn) {
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return
+    e.preventDefault(); e.stopPropagation()
+    fn()
+  })
+}
+press($('close'), leave)
+press($('sw'), () => window.vd.act('toggle'))
 
 // 拖动：按住空白处拖，主进程 8ms 跟鼠标
 bar.addEventListener('pointerdown', (e) => {

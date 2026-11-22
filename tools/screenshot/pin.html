@@ -13,10 +13,29 @@
   }
   .frame:hover { border-color: rgba(150,205,255,0.95); box-shadow: 0 16px 40px rgba(0,0,0,0.6); }
   body:not(:focus-within) .frame { }
-  body.pop .frame { animation: pop .34s cubic-bezier(.3,1.35,.5,1) both; }
-  @keyframes pop { from { opacity: 0; transform: scale(.88); } }
-  body.closing .frame { animation: out .16s cubic-bezier(.4,0,1,1) both; }
-  @keyframes out { to { opacity: 0; transform: scale(.94); } }
+  /* 入场/出场都等窗口真正 show 后再播，避免藏在隐藏窗口里播完。
+     果冻要克制：轻微过冲和 4–8% 轴向差，照片全程保持可辨认；不用旋转和模糊。
+     历史飞入必须在 show 前就摆到缩略图，否则 inset 会先铺满覆盖窗口，看起来像全屏。 */
+  .frame { transform-origin: 50% 50%; }
+  body.pop:not(.from) .frame { opacity: 0; transform: scale(.90, .86); }
+  body.pop:not(.from).in .frame { animation: jellyIn .4s ease-out both; }
+  @keyframes jellyIn {
+    0%   { opacity: 0; transform: scale(.90, .86); }
+    40%  { opacity: 1; transform: scale(1.06, 1.10); }
+    62%  { transform: scale(1.02, .97); }
+    82%  { transform: scale(.99, 1.02); }
+    100% { opacity: 1; transform: none; }
+  }
+  /* 飞入：初始不可见，添加 fly-on 类后显示并飞入。settled 后去掉 fly-on，frame 保持可见。 */
+  body.pop.from .frame { opacity: 0; will-change: transform; }
+  body.pop.from.fly-on .frame,
+  body.pop.from.settled .frame { opacity: 1; }
+  body.closing .frame { animation: jellyOut .38s cubic-bezier(.32,.02,.4,1) both !important; }
+  @keyframes jellyOut {
+    0%   { opacity: 1; transform: none; }
+    18%  { opacity: 1; transform: scale(1.04, .99); }
+    100% { opacity: 0; transform: scale(.88, .92); }
+  }
   #badge {
     position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
     padding: 6px 12px; border-radius: 999px; pointer-events: none; opacity: 0;
@@ -68,23 +87,208 @@ const trLayer = document.getElementById('tr'), trBtn = document.getElementById('
 let badgeTimer = null
 let base = null, img = null
 
-window.pin.onInit(async ({ src, pad, pop, baseW, baseH }) => {
+window.pin.onInit(async ({ src, pad, pop, from, baseW, baseH, fly }) => {
   document.body.style.setProperty('--pad', pad + 'px')
   base = { w: baseW, h: baseH }
   img = new Image()
   img.src = src
   try { await img.decode() } catch {}
   frame.style.backgroundImage = `url("${src}")`
-  if (pop) document.body.classList.add('pop')
-  requestAnimationFrame(() => requestAnimationFrame(() => window.pin.ready()))
+  if (pop) {
+    document.body.classList.add('pop')
+    if (from) document.body.classList.add('from')
+  }
+  // 窗口还是 hidden 时就把框摆到缩略图；摆失败则去掉 from，后面按正常尺寸弹出，避免全屏或隐形。
+  if (fly && !armFly(fly)) document.body.classList.remove('from')
+  else if (from && !fly) document.body.classList.remove('from')
+  requestAnimationFrame(() => requestAnimationFrame(() => window.pin.ready({ fly: !!flyArmed })))
 })
+
+let flyRaf = 0, flying = false, popped = false, settleLayout = false, flyArmed = null
+function cancelFly() {
+  if (flyRaf) { cancelAnimationFrame(flyRaf); flyRaf = 0 }
+  flying = false
+}
+function resetFrameLayout() {
+  cancelFly()
+  settleLayout = false
+  flyArmed = null
+  document.body.classList.add('settled')
+  document.body.classList.remove('fly-on')
+  frame.style.inset = ''
+  frame.style.left = frame.style.top = frame.style.width = frame.style.height = ''
+  frame.style.transform = 'none'
+  frame.style.filter = 'none'
+  frame.style.opacity = ''
+  frame.style.transformOrigin = ''
+}
+function lerp(a, b, t) { return a + (b - a) * t }
+function springPos(t) {
+  if (t >= 1) return 1
+  // ~8% 过冲，软着陆
+  return 1 - Math.exp(-7.2 * t) * Math.cos(9.2 * t)
+}
+function springScale(t) {
+  if (t >= 1) return 1
+  // ~6% 过冲
+  return 1 - Math.exp(-7.8 * t) * Math.cos(8.8 * t)
+}
+function jellyAxis(t) {
+  const keys = [
+    [0.00, 1.00, 1.00],
+    [0.28, 1.05, 0.97],
+    [0.50, 0.97, 1.05],
+    [0.72, 1.03, 0.99],
+    [1.00, 1.00, 1.00],
+  ]
+  if (t <= 0) return [keys[0][1], keys[0][2]]
+  for (let i = 1; i < keys.length; i++) {
+    if (t <= keys[i][0]) {
+      const u = (t - keys[i - 1][0]) / (keys[i][0] - keys[i - 1][0])
+      const s = u * u * (3 - 2 * u)
+      return [lerp(keys[i - 1][1], keys[i][1], s), lerp(keys[i - 1][2], keys[i][2], s)]
+    }
+  }
+  return [1, 1]
+}
+function axisMatrix(sa, sp, ang) {
+  const c = Math.cos(ang), s = Math.sin(ang)
+  const a = sa * c * c + sp * s * s
+  const b = (sa - sp) * c * s
+  const d = sa * s * s + sp * c * c
+  return 'matrix(' + a + ',' + b + ',' + b + ',' + d + ',0,0)'
+}
+function placeFrame(r) {
+  frame.style.inset = 'auto'
+  frame.style.left = Math.round(r.x) + 'px'
+  frame.style.top = Math.round(r.y) + 'px'
+  frame.style.width = Math.round(r.w) + 'px'
+  frame.style.height = Math.round(r.h) + 'px'
+}
+function applySettledLayout() {
+  frame.style.inset = ''
+  frame.style.left = frame.style.top = frame.style.width = frame.style.height = ''
+  frame.style.transform = 'none'
+  frame.style.filter = 'none'
+  frame.style.opacity = ''
+  frame.style.transformOrigin = ''
+  document.body.classList.add('settled')
+  document.body.classList.remove('fly-on')
+}
+addEventListener('resize', () => { if (settleLayout) applySettledLayout() })
+
+function flyLocals(info) {
+  if (!info || !info.from || !info.to || !info.win) return null
+  const local = (r) => ({ x: r.x - info.win.x, y: r.y - info.win.y, w: r.w, h: r.h })
+  const a = local(info.from)
+  const b = {
+    x: Math.round(local(info.to).x), y: Math.round(local(info.to).y),
+    w: Math.round(local(info.to).w), h: Math.round(local(info.to).h),
+  }
+  if (b.w < 1 || b.h < 1 || a.w < 1 || a.h < 1) return null
+  return { a, b }
+}
+function paintFly(loc, ePos, eSize, t) {
+  const { a, b } = loc
+  const fromSX = a.w / b.w, fromSY = a.h / b.h
+  const fromTX = (a.x + a.w / 2) - (b.x + b.w / 2)
+  const fromTY = (a.y + a.h / 2) - (b.y + b.h / 2)
+  const sx = lerp(fromSX, 1, eSize)
+  const sy = lerp(fromSY, 1, eSize)
+  const tx = lerp(fromTX, 0, ePos)
+  const ty = lerp(fromTY, 0, ePos)
+  const [sa, sp] = jellyAxis(t)
+  const ang = Math.atan2(-fromTY, -fromTX)
+  frame.style.transform = 'translate(' + tx.toFixed(2) + 'px,' + ty.toFixed(2) + 'px) ' + axisMatrix(sa, sp, ang) + ' scale(' + sx + ',' + sy + ')'
+}
+function armFly(info) {
+  const loc = flyLocals(info)
+  if (!loc) return false
+  flyArmed = loc
+  placeFrame(loc.b)
+  frame.style.transformOrigin = '50% 50%'
+  frame.style.filter = 'none'
+  paintFly(loc, 0, 0, 0)
+  document.body.classList.add('fly-on')
+  return true
+}
+async function finishSettle() {
+  settleLayout = true
+  try {
+    if (window.pin.settle) await window.pin.settle()
+  } finally {
+    applySettledLayout()
+    settleLayout = false
+  }
+}
+
+async function playFly(info) {
+  // 框停在终点尺寸/位置，只用 transform 从缩略图飞过来，结束时正好是 none。
+  if (info) armFly(info)
+  const loc = (info && flyLocals(info)) || flyArmed
+  if (!loc) {
+    await finishSettle()
+    return
+  }
+  flying = true
+  const dur = 400, t0 = performance.now()
+  await new Promise((resolve) => {
+    const step = (now) => {
+      if (!flying) { resolve(); return }
+      const t = Math.min(1, (now - t0) / dur)
+      paintFly(loc, springPos(t), springScale(t), t)
+      if (t < 1) flyRaf = requestAnimationFrame(step)
+      else { flyRaf = 0; resolve() }
+    }
+    flyRaf = requestAnimationFrame(step)
+  })
+  if (!flying) return
+  flying = false
+  frame.style.transform = 'none'
+  frame.style.filter = 'none'
+  frame.style.opacity = ''
+  await finishSettle()
+}
+if (window.pin.onSettled) window.pin.onSettled(() => {
+  if (flying || settleLayout) {
+    flying = false
+    if (flyRaf) { cancelAnimationFrame(flyRaf); flyRaf = 0 }
+    applySettledLayout()
+  }
+})
+if (window.pin.onShown) {
+  window.pin.onShown((info) => {
+    if (popped) return
+    popped = true
+    document.body.classList.add('in')
+    if ((info && info.fly) || flyArmed) playFly(info && info.fly ? info : null)
+  })
+}
+setTimeout(() => {
+  if (popped) return
+  popped = true
+  document.body.classList.add('in')
+  if (flyArmed) playFly(null)
+  else document.body.classList.add('settled')
+}, 160)
 
 function close() {
   if (document.body.classList.contains('closing')) return
   document.body.classList.add('closing')
-  setTimeout(() => window.pin.close(), 160)
+  cancelFly()
+  setTimeout(() => window.pin.close(), 400)
 }
 window.pin.onClosing(close)
+
+async function startDrag() {
+  if (flying) {
+    flying = false
+    cancelFly()
+    if (window.pin.settle) await window.pin.settle()
+    resetFrameLayout()
+  }
+  window.pin.drag(true)
+}
 
 frame.addEventListener('mousedown', (e) => {
   if (e.button !== 0) return
@@ -105,7 +309,7 @@ frame.addEventListener('mousedown', (e) => {
     }
     clearSel()
   }
-  window.pin.drag(true)
+  startDrag()
   const up = () => { window.pin.drag(false); removeEventListener('mouseup', up); removeEventListener('blur', up) }
   addEventListener('mouseup', up)
   addEventListener('blur', up)

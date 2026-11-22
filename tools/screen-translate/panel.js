@@ -95,7 +95,12 @@ function openPanel({ userData, log = () => {}, exclude = () => {}, onToggle, onQ
       case 'toggle': onToggle && onToggle(); break;
       case 'quit': onQuit && onQuit(); break;
       case 'drag': drag(!!a.value); break;
-      case 'passthrough': if (!win.isDestroyed()) win.setIgnoreMouseEvents(!!a.value, { forward: true }); break;
+      case 'passthrough':
+        // 关闭穿透时不能带 { forward: true }，否则 Windows 上点击不会恢复，开关和叉都点不了
+        if (win.isDestroyed()) break;
+        if (a.value) win.setIgnoreMouseEvents(true, { forward: true });
+        else win.setIgnoreMouseEvents(false);
+        break;
     }
   };
   ipcMain.on('sp-action', onAction);
@@ -106,6 +111,7 @@ function openPanel({ userData, log = () => {}, exclude = () => {}, onToggle, onQ
       if (!win.isDestroyed() && loaded) win.webContents.send('sp-state', s);
     },
     show() { wantShow = true; reveal(); },
+    keepTop() { if (!win.isDestroyed()) win.setAlwaysOnTop(true, 'screen-saver', 1); },
     destroy() {
       clearInterval(bgTimer); clearInterval(dragTimer);
       ipcMain.removeListener('sp-action', onAction);

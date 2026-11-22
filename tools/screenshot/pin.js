@@ -36,20 +36,75 @@ function setContent(pin, x, y, w, h) {
     width: Math.round(w + PAD * 2), height: Math.round(h + PAD * 2),
   })
 }
+// 飞行动画把窗口临时放大到覆盖起点和终点（含回弹余量），由渲染进程用 CSS/rAF 做弹性位移。
+function coverRect(a, b) {
+  const extra = 96
+  const ox = b.x + 0.2 * (b.x - a.x)
+  const oy = b.y + 0.2 * (b.y - a.y)
+  const bw = b.w * 1.2, bh = b.h * 1.2
+  const bx = b.x + (b.w - bw) / 2, by = b.y + (b.h - bh) / 2
+  const rects = [a, b, { x: ox, y: oy, w: b.w, h: b.h }, { x: bx, y: by, w: bw, h: bh }]
+  let L = Infinity, T = Infinity, R = -Infinity, B = -Infinity
+  for (const r of rects) {
+    L = Math.min(L, r.x); T = Math.min(T, r.y)
+    R = Math.max(R, r.x + r.w); B = Math.max(B, r.y + r.h)
+  }
+  return {
+    x: Math.round(L - PAD - extra),
+    y: Math.round(T - PAD - extra),
+    width: Math.round(R - L + (PAD + extra) * 2),
+    height: Math.round(B - T + (PAD + extra) * 2),
+  }
+}
+function currentContent(pin) {
+  return { x: pin.initial.x, y: pin.initial.y, w: pin.baseW * pin.scale, h: pin.baseH * pin.scale }
+}
+function settlePin(pin) {
+  if (!pin || !pin.win || pin.win.isDestroyed()) return
+  pin.flying = false
+  const c = currentContent(pin)
+  setContent(pin, c.x, c.y, c.w, c.h)
+  try { pin.win.webContents.send('pin-settled') } catch {}
+}
 
 function wire() {
   if (wired) return
   wired = true
   const get = (e) => pins.get(e.sender.id)
 
-  ipcMain.on('pin-ready', (e) => {
+  ipcMain.on('pin-ready', (e, info) => {
     const pin = get(e); if (!pin) return
+    const to = { x: pin.initial.x, y: pin.initial.y, w: pin.baseW, h: pin.baseH }
+    // 只有页面已经把第一帧摆到缩略图时才用覆盖窗飞入；否则直接落到正常钉图尺寸，避免全屏空窗或看不见的图。
+    const canFly = !!(pin.popFrom && info && info.fly)
+    if (canFly) {
+      pin.win.setBounds(coverRect(pin.popFrom, to))
+      pin.flying = true
+    } else {
+      setContent(pin, to.x, to.y, to.w, to.h) // 副屏缩放比不同，show 后再校一次
+      pin.flying = false
+    }
     pin.win.showInactive()
-    setContent(pin, pin.initial.x, pin.initial.y, pin.baseW, pin.baseH) // 副屏缩放比不同，show 后再校一次
     pin.win.focus()
+    const wb = pin.win.getBounds()
+    try {
+      pin.win.webContents.send('pin-shown', {
+        fly: canFly,
+        pop: !!pin.pop,
+        pad: PAD,
+        win: { x: wb.x, y: wb.y, width: wb.width, height: wb.height },
+        from: canFly ? pin.popFrom : null,
+        to,
+      })
+    } catch {}
     if (pin.onShown) { pin.onShown(); pin.onShown = null }
     if (pin.autoTranslate) { pin.autoTranslate = false; translate(pin) }
     recognizeText(pin)
+  })
+
+  ipcMain.handle('pin-settle', (e) => {
+    const pin = get(e)
+    if (pin) settlePin(pin)
   })
 
   ipcMain.on('pin-copy-text', (e, text) => {
@@ -60,6 +115,7 @@ function wire() {
 
   ipcMain.on('pin-drag', (e, on) => {
     const pin = get(e); if (!pin) return
+    if (pin.flying) settlePin(pin)
     clearInterval(pin.drag)
     pin.drag = null
     if (!on) return
@@ -73,6 +129,7 @@ function wire() {
 
   ipcMain.on('pin-wheel', (e, { up, ox, oy }) => {
     const pin = get(e); if (!pin) return
+    if (pin.flying) settlePin(pin)
     const c = contentBounds(pin)
     const next = Math.min(5, Math.max(0.1, pin.scale * (up ? 1.1 : 1 / 1.1)))
     if (next === pin.scale) return
@@ -193,15 +250,23 @@ async function saveAs(pin) {
 
 // rect：DIP，相对 display 左上角；image：已裁好的 nativeImage。
 // 返回的 promise 在钉图窗口真正显示出来之后 resolve（调用方这时再关框选层，无缝衔接）。
-// pop：从历史里重新打开时给一个弹出动画（截图时是从选区"浮起来"，不需要）。
+// pop：弹出入场（历史点开会飞，截图钉上是原地弹性弹出）。
+// from：历史缩略图的屏幕 DIP 矩形；窗口先覆盖起点和终点，由页面做弹性飞入。
 // translate：显示出来后立刻开始翻译（截图框选时点的"翻译"）。
-function openPin({ display, rect, image, pop = false, translate = false }) {
+function openPin({ display, rect, image, pop = false, translate = false, from = null }) {
   wire()
   return new Promise((resolve) => {
     const x = display.bounds.x + rect.x, y = display.bounds.y + rect.y
+    const popFrom = (pop && from && from.w > 8 && from.h > 8)
+      ? { x: from.x, y: from.y, w: from.w, h: from.h }
+      : null
+    const dest = { x, y, w: rect.width, h: rect.height }
+    const start = popFrom
+      ? coverRect(popFrom, dest)
+      : { x: Math.round(x - PAD), y: Math.round(y - PAD), width: Math.round(rect.width + PAD * 2), height: Math.round(rect.height + PAD * 2) }
     const win = new BrowserWindow({
-      x: Math.round(x - PAD), y: Math.round(y - PAD),
-      width: Math.round(rect.width + PAD * 2), height: Math.round(rect.height + PAD * 2),
+      x: start.x, y: start.y,
+      width: start.width, height: start.height,
       show: false, frame: false, transparent: true, backgroundColor: '#00000000',
       resizable: false, maximizable: false, minimizable: false, fullscreenable: false,
       skipTaskbar: true, alwaysOnTop: true, hasShadow: false, thickFrame: false,
@@ -211,12 +276,17 @@ function openPin({ display, rect, image, pop = false, translate = false }) {
     const pin = {
       win, image, baseW: rect.width, baseH: rect.height, scale: 1, drag: null,
       initial: { x, y }, onShown: resolve, tr: null, autoTranslate: translate, text: null,
+      popFrom, pop: !!pop, flying: !!popFrom,
     }
     const id = win.webContents.id
     pins.set(id, pin)
     win.on('closed', () => { clearInterval(pin.drag); pins.delete(id); if (pin.onShown) pin.onShown() })
     win.webContents.once('did-finish-load', () => {
-      win.webContents.send('pin-init', { src: image.toDataURL(), pad: PAD, pop, baseW: rect.width, baseH: rect.height })
+      win.webContents.send('pin-init', {
+        src: image.toDataURL(), pad: PAD, pop, from: !!popFrom, baseW: rect.width, baseH: rect.height,
+        // 飞入几何随 init 一起发，页面在 ready/show 之前就能摆到缩略图，避免覆盖窗被 inset 铺满成全屏
+        fly: popFrom ? { win: { x: start.x, y: start.y, width: start.width, height: start.height }, from: popFrom, to: dest } : null,
+      })
     })
     win.loadFile(path.join(__dirname, 'pin.html'))
     setTimeout(() => { if (pin.onShown) { pin.onShown(); pin.onShown = null } }, 3000) // 兜底：别让框选层卡住

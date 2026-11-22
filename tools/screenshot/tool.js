@@ -28,13 +28,12 @@ async function run() {
   try {
     const t0 = Date.now()
     const display = displayUnderCursor()
-    // 抓屏和框选窗口的创建并行
-    const grabbing = grabDisplay(display).then(({ image }) => {
-      ctx.log(`抓屏 ${image.getSize().width}x${image.getSize().height} 用时 ${Date.now() - t0}ms`)
-      return image
-    })
+    // 必须先抓完屏再开框选窗。窗口即使是全透明，一出现悬停菜单/提示也会收掉，
+    // 和抓屏并行的话拍到的往往已经是收掉之后的画面。
+    const { image } = await grabDisplay(display)
+    ctx.log(`抓屏 ${image.getSize().width}x${image.getSize().height} 用时 ${Date.now() - t0}ms`)
     const res = await openPicker({
-      display, image: grabbing, draw: true,
+      display, image, draw: true,
       buttons: [
         { id: 'translate', label: '翻译', icon: 'translate', anim: 'lift', ...(hk ? { key: hk, keyGlobal: false } : {}) },
         { id: 'pin', label: '钉在屏幕上', icon: 'pin', anim: 'lift' },
@@ -45,7 +44,6 @@ async function run() {
       ],
     })
     if (!res) return
-    const image = await grabbing
     // 画过图：页面已经把截图和画的内容合成好了（尺寸和 crop 出来的一样）
     let shot = res.annotated ? nativeImage.createFromDataURL(res.annotated) : null
     if (!shot || shot.isEmpty()) shot = image.crop(res.phys)
@@ -55,7 +53,7 @@ async function run() {
       res.close()
       showNotice({ text: '截图已复制到剪贴板', display })
     } else if (res.action === 'pin' || res.action === 'translate') {
-      await openPin({ display, rect: res.rect, image: shot, translate: res.action === 'translate' })
+      await openPin({ display, rect: res.rect, image: shot, pop: true, translate: res.action === 'translate' })
       res.close()
       history.record(shot, res.rect)
     } else if (res.action === 'save-desktop') {
@@ -113,12 +111,12 @@ async function saveAs(shot, display) {
 // 历史钉图：点一张 → 按当时的大小重新钉到鼠标所在屏中央（太大就缩到屏幕的 80% 以内）
 function openHistoryWindow() {
   history.openHistory({
-    onOpen(entry, image) {
+    onOpen(entry, image, from) {
       const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
       const b = display.bounds
       const k = Math.min(1, (b.width * 0.8) / entry.width, (b.height * 0.8) / entry.height)
       const w = entry.width * k, h = entry.height * k
-      openPin({ display, rect: { x: (b.width - w) / 2, y: (b.height - h) / 2, width: w, height: h }, image, pop: true })
+      openPin({ display, rect: { x: (b.width - w) / 2, y: (b.height - h) / 2, width: w, height: h }, image, pop: true, from })
     },
   })
 }

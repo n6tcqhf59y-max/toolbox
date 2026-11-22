@@ -1013,19 +1013,18 @@ function createTray() {
 }
 function rebuildTrayMenu() {
   if (!tray) return
-  const toolItems = Array.from(toolStates.entries()).map(([id, st]) => {
-    const label = (st.mod.name || id) + (st.hotkey ? `  ${st.hotkey}` : '')
-    if (isAction(st)) return { label, click: () => runTool(id) }
-    return { label, type: 'checkbox', checked: !!st.running, click: () => toggleRun(id) }
-  }).flatMap((item, i) => {
-    const [id, st] = Array.from(toolStates.entries())[i]
-    return [item, ...toolMenuItems(id, st)]
+  // 托盘只放管理项（截图历史、开机启动、退出），不列各个工具，「显示工具箱」也不要（左键托盘图标仍可打开）
+  const extraItems = Array.from(toolStates.entries()).flatMap(([id, st]) => {
+    if (!Array.isArray(st.mod.menuItems) || typeof st.mod.menuAction !== 'function') return []
+    return st.mod.menuItems.map((m) => ({
+      label: m.label,
+      click: () => { try { st.mod.menuAction(m.id) } catch (e) { console.error('菜单项失败: ' + e.message) } },
+    }))
   })
   const menu = Menu.buildFromTemplate([
-    ...toolItems,
-    { type: 'separator' },
+    ...extraItems,
+    ...(extraItems.length ? [{ type: 'separator' }] : []),
     { label: '开机启动', type: 'checkbox', checked: getAutostart(), click: (it) => setAutostart(it.checked) },
-    { label: '显示工具箱', click: () => { win.show(); win.focus() } },
     { label: '退出', click: () => { isQuitting = true; app.quit() } },
   ])
   tray.setContextMenu(menu)

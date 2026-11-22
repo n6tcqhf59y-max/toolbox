@@ -327,6 +327,7 @@ function boot() {
   resetState();
   crashes = [];
   createOverlay();
+  if (panel) panel.keepTop();
   startWorker();
   tickTimer = setInterval(tick, 80);
   holdTimer = setInterval(pollHold, 40);
