@@ -160,8 +160,8 @@ function wire() {
         showNotice({ text: '文字已复制到剪贴板' })
       } },
       { type: 'separator' },
-      tr && tr.blocks
-        ? { label: tr.on ? '显示原文' : '显示译文', enabled: tr.blocks.length > 0, click: () => translate(pin) }
+      tr && tr.blocks && tr.blocks.length
+        ? { label: tr.on ? '显示原文' : '显示译文', enabled: true, click: () => translate(pin) }
         : { label: tr && tr.busy ? '正在翻译…' : '翻译成中文', enabled: !(tr && tr.busy), click: () => translate(pin) },
       { label: '复制译文', visible: !!(tr && tr.blocks && tr.blocks.length), click: () => {
         clipboard.writeText(tr.blocks.map((b) => b.zh).join('\n\n'))
@@ -184,8 +184,7 @@ async function translate(pin) {
   const send = (ch, d) => { if (!pin.win.isDestroyed()) pin.win.webContents.send(ch, d) }
   const tr = pin.tr
   if (tr && tr.busy) return
-  if (tr && tr.blocks) {
-    if (!tr.blocks.length) return
+  if (tr && tr.blocks && tr.blocks.length) {
     tr.on = !tr.on
     send('pin-tr-show', tr.on)
     return
