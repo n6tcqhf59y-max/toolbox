@@ -1,18 +1,31 @@
-// 必应翻译网页版接口（cn.bing.com/ttranslatev3）。
+// 必应翻译网页版接口（跟随 /translator 跳转后的最终 origin，再请求 ttranslatev3）。
 //
 // 为什么不是 Edge 的 api-edge.cognitive.microsofttranslator.com：它的免费鉴权入口
 // edge.microsoft.com/translate/auth 在 2026-09 实测已返回 404，拿不到 token。
 // 必应网页版的做法：先 GET /translator 页面，从里面抠出 IG / IID / key / token（token 有效 1 小时），
 // 再 POST ttranslatev3。多条文本用 \n 连成一次请求，返回也按 \n 对齐——实测对齐可靠，
 // 对不上时退回逐条翻。
+// cn.bing.com/translator 会跳到 www.bing.com（偶发 www.www.bing.com）；鉴权可从跳转后页面取得，
+// 但翻译 POST 必须打到同一最终 origin，不能写死 cn 站。
 
 const fs = require('fs');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36 Edg/128.0';
-const HOST = 'https://cn.bing.com';
+const DEFAULT_HOST = 'https://www.bing.com';
 const MAX_CHARS = 900;       // 网页版单次上限 1000 字符，留点余量
 const MAX_INFLIGHT = 3;
 const CACHE_MAX = 4000;
+
+function pageOrigin(url, fallback) {
+  try {
+    const u = new URL(url);
+    // 偶发 302 到 www.www.bing.com，收成 www.bing.com
+    u.hostname = u.hostname.replace(/^(www\.){2,}/i, 'www.');
+    return u.origin;
+  } catch {
+    return fallback || DEFAULT_HOST;
+  }
+}
 
 class Translator {
   // to：目标语言（必应代码），默认简体中文；选字翻译里打中文时会用 'en'
@@ -27,7 +40,8 @@ class Translator {
     this.pending = new Map();     // text -> [resolve...]
     this.queue = [];              // 待翻文本，按入队顺序
     this.inflight = 0;
-    this.auth = null;             // {IG, IID, key, token, cookie, at}
+    this.auth = null;             // {IG, IID, key, token, cookie, at, origin}
+    this.origin = null;
     this.authing = null;
     this.backoffUntil = 0;
     this.flushTimer = null;
@@ -155,14 +169,17 @@ class Translator {
     if (!force && this.auth && Date.now() - this.auth.at < 50 * 60 * 1000) return this.auth;
     if (this.authing) return this.authing;
     this.authing = (async () => {
-      const res = await fetch(HOST + '/translator', { headers: { 'User-Agent': UA } });
+      // 从 www 起步并跟随跳转，鉴权 GET 与翻译 POST 都用最终 origin
+      const res = await fetch(DEFAULT_HOST + '/translator', { headers: { 'User-Agent': UA }, redirect: 'follow' });
       const html = await res.text();
+      const origin = pageOrigin(res.url || DEFAULT_HOST + '/translator', DEFAULT_HOST);
       const cookie = (res.headers.getSetCookie ? res.headers.getSetCookie() : []).map(c => c.split(';')[0]).join('; ');
       const IG = (html.match(/IG:"([^"]+)"/) || [])[1];
       const IID = (html.match(/data-iid="([^"]+)"/) || [])[1] || 'translator.5023';
       const m = html.match(/params_AbusePreventionHelper\s*=\s*\[(\d+),"([^"]+)",(\d+)/);
       if (!IG || !m) throw new Error('必应翻译页面结构变了，拿不到鉴权参数');
-      this.auth = { IG, IID, key: m[1], token: m[2], cookie, at: Date.now() };
+      this.origin = origin;
+      this.auth = { IG, IID, key: m[1], token: m[2], cookie, at: Date.now(), origin };
       return this.auth;
     })().finally(() => { this.authing = null; });
     return this.authing;
@@ -170,7 +187,8 @@ class Translator {
 
   async request(text, retried) {
     const a = await this.getAuth(false);
-    const url = `${HOST}/ttranslatev3?isVertical=1&IG=${a.IG}&IID=${a.IID}.${this.seq++}`;
+    const host = a.origin || this.origin || DEFAULT_HOST;
+    const url = `${host}/ttranslatev3?isVertical=1&IG=${a.IG}&IID=${a.IID}.${this.seq++}`;
     const body = new URLSearchParams({ fromLang: this.from, to: this.to, text, token: a.token, key: a.key, tryFetchingGenderDebiasedTranslations: 'true' });
     const ctl = new AbortController();
     const to = setTimeout(() => ctl.abort(), 10000);
@@ -178,7 +196,7 @@ class Translator {
     try {
       res = await fetch(url, {
         method: 'POST', signal: ctl.signal,
-        headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded', cookie: a.cookie, Referer: HOST + '/translator' },
+        headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded', cookie: a.cookie, Referer: host + '/translator' },
         body,
       });
       txt = await res.text();
@@ -194,8 +212,20 @@ class Translator {
     // token 过期时接口返回 200 + {"statusCode":400/401...} 或空串
     const ok = Array.isArray(j) && j[0] && j[0].translations;
     if (!ok) {
+      const contentType = (res.headers && res.headers.get('content-type')) || '';
+      const bodyLen = txt == null ? 0 : String(txt).length;
+      const emptyOrHtml = !bodyLen || !String(txt).trim() || /text\/html/i.test(contentType);
+      if (emptyOrHtml) {
+        this.log(`接口返回异常 (${res.status}) content-type=${contentType || '(none)'} bodyLen=${bodyLen}`);
+        // 先刷新鉴权再试一次；仍是空 body / html 则结束 Promise，避免空 200 把界面卡死
+        if (!retried) { await this.getAuth(true); return this.request(text, true); }
+        const e = new Error(`接口返回异常 (${res.status}) content-type=${contentType || '(none)'} bodyLen=${bodyLen}`);
+        e.retry = false;
+        e.status = '翻译接口返回异常';
+        throw e;
+      }
       if (!retried) { await this.getAuth(true); return this.request(text, true); }
-      const e = new Error(`接口返回异常 (${res.status}) ${String(txt).slice(0, 120)}`);
+      const e = new Error(`接口返回异常 (${res.status}) content-type=${contentType || '(none)'} bodyLen=${bodyLen} ${String(txt).slice(0, 120)}`);
       e.retry = true; e.backoff = 10000; e.status = '翻译接口异常，10 秒后重试';
       throw e;
     }
