@@ -12,6 +12,7 @@ const BRAND = (() => {
   return n + (TBX.headless ? '-headless' : '')
 })()
 let base = null, nextScan = 0
+const owned = new Map()   // windowId → { tabId }  工具箱开出来的可见窗口（关的时候要通知工具箱，自己关的先从这里删掉）
 
 async function post(path, body) {
   const opts = {
@@ -43,15 +44,39 @@ async function handleCmd(port, c) {
         post('/opened', { job: c.job, tabId: t.id, windowId: t.windowId, tab: true })
         return
       }
-      const w = await chrome.windows.create({ url: c.url, focused: false, type: 'normal', width: c.width || 520, height: c.height || 380, left: c.left, top: c.top })
+      const w = await chrome.windows.create({
+        url: c.url, focused: !!c.focused, type: 'normal', state: 'normal',
+        width: c.width || 520, height: c.height || 380, left: c.left, top: c.top,
+      })
       const t = w.tabs && w.tabs[0]
-      if (t) chrome.tabs.update(t.id, { muted: true }).catch(() => {})
+      if (t) chrome.tabs.update(t.id, { muted: c.muted === false ? false : true }).catch(() => {})
+      if (w && w.id != null) owned.set(w.id, { tabId: t ? t.id : null })
       post('/opened', { job: c.job, tabId: t ? t.id : null, windowId: w.id })
     } catch (e) { post('/opened', { job: c.job, error: String(e && e.message || e) }) }
     return
   }
-  if (c.cmd === 'close-window') { chrome.windows.remove(c.windowId).catch(() => {}); return }
-  if (c.cmd === 'close-tab') { chrome.tabs.remove(c.tabId).catch(() => {}); return }
+  if (c.cmd === 'close-window') {
+    if (c.windowId != null) owned.delete(c.windowId)
+    chrome.windows.remove(c.windowId).catch(() => {})
+    return
+  }
+  if (c.cmd === 'close-tab') {
+    chrome.tabs.remove(c.tabId).catch(() => {})
+    return
+  }
+  if (c.cmd === 'update-window') {
+    try {
+      const patch = {}
+      if (c.state) patch.state = c.state
+      if (c.focused != null) patch.focused = !!c.focused
+      if (c.width) { patch.width = +c.width; patch.height = +c.height; patch.left = +c.left; patch.top = +c.top }
+      if (Object.keys(patch).length) await chrome.windows.update(c.windowId, patch)
+      const rec = owned.get(c.windowId)
+      const tabId = c.tabId != null ? c.tabId : (rec && rec.tabId)
+      if (tabId != null && c.muted != null) chrome.tabs.update(tabId, { muted: !!c.muted }).catch(() => {})
+    } catch {}
+    return
+  }
   // 某个网站的全部登录 cookie（含 HttpOnly），工具箱写成 cookies.txt 给 yt-dlp：外部程序读不了浏览器加密的 cookie 库
   if (c.cmd === 'cookies-all') {
     let list = []
@@ -122,3 +147,16 @@ chrome.runtime.onInstalled.addListener(async () => {
     chrome.scripting.executeScript({ target, files: ['content.js'] }).catch(() => {})
   }
 })
+
+// 工具箱开出来的可见窗口：记下位置（主进程只在「完整显示」时写入偏好），关掉时通知主进程（自己关的已从 owned 删掉）
+chrome.windows.onBoundsChanged.addListener((w) => {
+  if (!w || !owned.has(w.id)) return
+  post('/winbounds', { windowId: w.id, left: w.left, top: w.top, width: w.width, height: w.height, state: w.state })
+})
+chrome.windows.onRemoved.addListener((id) => {
+  if (!owned.has(id)) return
+  const rec = owned.get(id)
+  owned.delete(id)
+  post('/winclosed', { windowId: id, tabId: rec && rec.tabId })
+})
+

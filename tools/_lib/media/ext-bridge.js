@@ -15,7 +15,9 @@
 // 视频下载器用的浏览器级命令（随这个浏览器任意一个页面的下一次报信下发）：
 //   connectedBrowsers() → ['Edge', …]（5 秒内报过信的，最近的在前）
 //   cookieList(url) → Promise<[{ domain, hostOnly, path, secure, exp, name, value }] | null>
-//   openTab(url, bounds, br?) → Promise<{ tabId: '浏览器|编号', windowId, br, tab } | { error }>；bounds 带 asTab: true = 开标签页不开窗口；closeOpened(o) 关掉
+//   openTab(url, bounds, br?) → Promise<{ tabId: '浏览器|编号', windowId, br, tab } | { error }>；bounds 带 asTab: true = 开标签页不开窗口，focused / muted / 宽高位置给可见窗口用；closeOpened(o) 关掉
+//   updateWindow(br, windowId, { left, top, width, height, focused, muted, tabId })
+//   onPageWindowBounds(fn) / onPageWindowClosed(fn)  扩展报可见窗口移动或被关掉（自己 close-window 的不会报）
 //   tabByKey(tabId) → tab（给 summarize 用）
 // 无头浏览器（headless.js 起的，装的是 userData/browser-ext-headless，报名带 -headless 后缀）：
 //   connectedBrowsers() 不算它们，connectedBrowsers({ headless: true }) 只给它们；setCookies(br, list) 把 cookie 灌进去（cookies-set）；
@@ -100,6 +102,8 @@ function handle(req, res) {
         case '/chunk': return reply(200, onChunk(u.searchParams.get('job'), +u.searchParams.get('t'), body))
         case '/meta': case '/done': case '/cookies': case '/cookielist': case '/opened': case '/cookieset':
           return reply(200, onJobMsg(u.pathname.slice(1), JSON.parse(body)))
+        case '/winbounds': case '/winclosed':
+          return reply(200, onWinEvent(u.pathname.slice(1), JSON.parse(body)))
       }
       reply(404)
     } catch (e) { reply(500, { error: e.message }) }
@@ -245,6 +249,19 @@ function openTab(url, bounds = {}, br = '') {
   sendCmd(br, '*', { cmd: 'open-tab', job: j.id, url, ...bounds })
   return done
 }
+const winListeners = { bounds: new Set(), closed: new Set() }
+function onWinEvent(kind, m) {
+  const set = kind === 'winbounds' ? winListeners.bounds : winListeners.closed
+  for (const fn of set) try { fn(m) } catch {}
+  return { ok: true }
+}
+function onPageWindowBounds(fn) { winListeners.bounds.add(fn); return () => winListeners.bounds.delete(fn) }
+function onPageWindowClosed(fn) { winListeners.closed.add(fn); return () => winListeners.closed.delete(fn) }
+function updateWindow(br, windowId, opts = {}) {
+  if (!br || windowId == null) return
+  sendCmd(br, '*', { cmd: 'update-window', windowId, ...opts })
+}
+
 function closeWindow(br, windowId) { if (br && windowId != null) sendCmd(br, '*', { cmd: 'close-window', windowId }) }
 // 关 openTab 开出来的东西：开的是标签页（asTab）就只关那个标签页，不然关整个小窗口
 function closeOpened(o) { if (!o || !o.br) return; if (o.tab) sendCmd(o.br, '*', { cmd: 'close-tab', tabId: +String(o.tabId).split('|')[1] }); else closeWindow(o.br, o.windowId) }
@@ -351,4 +368,5 @@ function browserState(browser) {
 function state() { return { running: !!server, everSeen: everSeen(), recent: Date.now() - lastSeen < 5000, dir: extDir(), headlessDir: headlessExtDir() } }
 
 module.exports = { start, lookup, summarize, dump, cookies, speed, focusReload, state, browserState, rmDir,
-  connectedBrowsers, cookieList, openTab, closeWindow, closeOpened, tabByKey, baseDomain, setCookies, port, isHeadless }
+  connectedBrowsers, cookieList, openTab, closeWindow, closeOpened, tabByKey, baseDomain, setCookies, port, isHeadless,
+  updateWindow, onPageWindowBounds, onPageWindowClosed }

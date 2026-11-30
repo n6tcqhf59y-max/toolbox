@@ -118,6 +118,23 @@
   .item .s .okt { flex: 1; color: #8ef0b0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .item .s .pct { flex: none; font-variant-numeric: tabular-nums; color: rgba(255,255,255,0.75); }
   .item .tag { flex: none; font-size: 10px; padding: 1px 6px; border-radius: 999px; background: rgba(176,124,255,0.22); color: #d8bfff; }
+  .item .acts { flex: none; display: flex; align-items: center; gap: 4px; }
+  /* 「显示页面」开关：按下立刻弹跳（约 250ms），不等后台把窗口切出来 */
+  .page-tog {
+    flex: none; position: relative; height: 22px; min-width: 68px; padding: 0 8px; border: 0; border-radius: 7px;
+    cursor: pointer; font: 600 11px "Segoe UI", "Microsoft YaHei UI", sans-serif; line-height: 22px;
+    color: rgba(255,255,255,0.88); background: rgba(255,255,255,0.10); overflow: hidden; text-align: center; white-space: nowrap;
+    transition: background .25s cubic-bezier(.22,1.4,.36,1), color .25s ease, transform .26s cubic-bezier(.22,1.45,.36,1), box-shadow .25s;
+  }
+  .page-tog:hover { background: rgba(255,255,255,0.18); color: #fff; }
+  .page-tog.on { background: rgba(120,185,255,0.36); color: #fff; box-shadow: inset 0 0 0 1px rgba(150,200,255,0.4); transform: scale(1.05); }
+  .page-tog:active { transform: scale(.94); }
+  .page-tog.on:active { transform: scale(.98); }
+  .page-tog .lab { display: inline-block; transition: opacity .22s ease, transform .26s cubic-bezier(.22,1.45,.36,1); }
+  .page-tog .lab-on { position: absolute; left: 0; right: 0; top: 0; opacity: 0; transform: translateY(7px); pointer-events: none; }
+  .page-tog .lab-off { opacity: 1; transform: translateY(0); }
+  .page-tog.on .lab-on { opacity: 1; transform: translateY(0); position: static; }
+  .page-tog.on .lab-off { position: absolute; left: 0; right: 0; top: 0; opacity: 0; transform: translateY(-7px); }
   .pbar { height: 5px; border-radius: 3px; background: rgba(255,255,255,0.10); overflow: hidden; margin-top: 7px; position: relative; }
   .pbar > i { display: block; height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, #4f9dff, #48d5c4); transition: width .3s ease; }
   .pbar.cache > i { background: linear-gradient(90deg, #b07cff, #ff7cc0); }
@@ -466,6 +483,17 @@ const I = {
   trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
 }
 const btn = (a, id, title, ic, cls = '') => `<button class="icon sm ${cls}" data-a="${a}" data-id="${id}" title="${title}">${I[ic]}</button>`
+const pageAnim = new Map()   // id → { on, until }  按下立刻动画，短时间内别让列表刷新把开关拆掉
+function pageTogOn(it) {
+  const lock = pageAnim.get(it.id)
+  if (lock && Date.now() < lock.until) return lock.on
+  return it.pageView === 'full' || it.pageView === 'switching'
+}
+function pageTogHtml(it) {
+  if (!['waitcache', 'caching'].includes(it.state) && !it.pageView) return ''
+  const on = pageTogOn(it)
+  return `<button class="page-tog${on ? ' on' : ''}" data-a="${on ? 'hide-page' : 'show-page'}" data-id="${it.id}" title="${on ? '缩到任务栏（不会取消下载）' : '打开可见页面，可登录或点播放'}"><span class="lab lab-off">显示页面</span><span class="lab lab-on">隐藏页面</span></button>`
+}
 
 function itemHtml(it) {
   const title = it.title || it.url
@@ -492,8 +520,40 @@ function itemHtml(it) {
       status = `<span class="note">已取消</span>`
       acts = btn('retry', it.id, '重新下载', 'retry') + btn('remove', it.id, '从列表移除', 'trash'); break
   }
-  return `<div class="item" data-id="${it.id}"><div class="row"><div class="t" title="${esc(it.url)}">${esc(title)}</div>${acts}</div>` +
+  const tog = pageTogHtml(it)
+  return `<div class="item" data-id="${it.id}"><div class="row"><div class="t" title="${esc(it.url)}">${esc(title)}</div><div class="acts">${tog}${acts}</div></div>` +
     `<div class="s">${it.host ? `<span class="host">${esc(it.host)}</span>` : ''}${tag}${status}</div>${bar}</div>`
+}
+
+function syncItem(el, it) {
+  const tmp = document.createElement('div')
+  tmp.innerHTML = itemHtml(it)
+  const neu = tmp.firstElementChild
+  el.querySelector('.t').replaceWith(neu.querySelector('.t'))
+  el.querySelector('.s').replaceWith(neu.querySelector('.s'))
+  const bar = el.querySelector('.pbar'), nb = neu.querySelector('.pbar')
+  if (bar && nb) bar.replaceWith(nb)
+  else if (nb && !bar) el.appendChild(nb)
+  else if (bar && !nb) bar.remove()
+  const acts = el.querySelector('.acts')
+  const newActs = neu.querySelector('.acts')
+  const lock = pageAnim.get(it.id)
+  const locked = !!(lock && Date.now() < lock.until)
+  const oldTog = acts && acts.querySelector('.page-tog')
+  const newTog = newActs && newActs.querySelector('.page-tog')
+  if (acts) acts.querySelectorAll('.icon').forEach((x) => x.remove())
+  if (newActs) newActs.querySelectorAll('.icon').forEach((x) => acts.appendChild(x))
+  if (locked && oldTog) {
+    /* 动画还在播：保留原来的开关节点 */
+  } else if (newTog && oldTog) {
+    oldTog.classList.toggle('on', newTog.classList.contains('on'))
+    oldTog.dataset.a = newTog.dataset.a
+    oldTog.title = newTog.title
+  } else if (newTog && !oldTog) {
+    acts.insertBefore(newTog, acts.firstChild)
+  } else if (!newTog && oldTog) {
+    oldTog.remove()
+  }
 }
 
 const counts = () => {
@@ -540,8 +600,7 @@ function renderList() {
       rec = { el: tmp.firstElementChild, html }
       itemEls.set(it.id, rec)
     } else if (rec.html !== html) {
-      const tmp = document.createElement('div'); tmp.innerHTML = html
-      rec.el.innerHTML = tmp.firstElementChild.innerHTML
+      syncItem(rec.el, it)
       rec.html = html
     }
     const want = prev ? prev.nextElementSibling : list.firstElementChild
@@ -590,7 +649,16 @@ document.addEventListener('pointerdown', (e) => {
   const b = e.target.closest('[data-a]')
   if (!b) return
   e.stopPropagation()
-  window.vd.act(b.dataset.a, { id: b.dataset.id, value: b.dataset.v })
+  // 开关按下立刻弹跳，不等后台把窗口切出来；短时间锁住这个节点，避免列表刷新把动画掐掉
+  let act = b.dataset.a
+  if (b.classList.contains('page-tog') && (act === 'show-page' || act === 'hide-page')) {
+    const on = act === 'show-page'
+    b.classList.toggle('on', on)
+    b.dataset.a = on ? 'hide-page' : 'show-page'
+    b.title = on ? '缩到任务栏（不会取消下载）' : '打开可见页面，可登录或点播放'
+    pageAnim.set(b.dataset.id, { on, until: Date.now() + 420 })
+  }
+  window.vd.act(act, { id: b.dataset.id, value: b.dataset.v })
 })
 
 // 拖动：标题栏 / 胶囊按住拖，主进程 8ms 跟鼠标；胶囊按下没挪动 = 展开
