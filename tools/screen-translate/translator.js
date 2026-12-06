@@ -102,10 +102,6 @@ class Translator {
   prioritize(text) {
     const i = this.queue.indexOf(text);
     if (i > 0) { this.queue.splice(i, 1); this.queue.unshift(text); }
-    else if (i < 0 && this.pending.has(text)) {
-      // 已 pending 但不在 queue（理论上不应发生）；补进队头
-      this.queue.unshift(text);
-    }
   }
 
   // 屏幕内容换了，还没轮到的旧文本就不必翻了

@@ -133,6 +133,24 @@ async function run() {
     try { fs.unlinkSync(cache); } catch {}
   });
 
+  await test('Translator.prioritize：已 pending 且已从队列取出（在飞）时不得再 unshift 回去', () => {
+    const cache = path.join(os.tmpdir(), 'st-pri-cache5-' + Date.now() + '.json');
+    const tr = new Translator({ cacheFile: cache, log: () => {} });
+    tr.backoffUntil = Date.now() + 60 * 60 * 1000;
+    tr.translate('inflight');
+    tr.translate('queued');
+    assert.deepStrictEqual(tr.queue, ['inflight', 'queued']);
+    // 模拟 pump() 已把 inflight 从队列 shift 走，请求还在飞，仍在 pending
+    const taken = tr.queue.shift();
+    assert.strictEqual(taken, 'inflight');
+    assert.ok(tr.pending.has('inflight'));
+    assert.deepStrictEqual(tr.queue, ['queued']);
+    tr.prioritize('inflight');
+    assert.ok(!tr.queue.includes('inflight'), '不得把在飞的文本再插回队头');
+    assert.deepStrictEqual(tr.queue, ['queued']);
+    try { fs.unlinkSync(cache); } catch {}
+  });
+
   console.log('passed ' + passed);
   process.exit(0);
 }
