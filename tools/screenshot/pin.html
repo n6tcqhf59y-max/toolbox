@@ -8,31 +8,47 @@
     position: absolute; inset: var(--pad, 24px); box-sizing: border-box; cursor: move;
     border: 1.5px solid rgba(120,185,255,0.75);
     box-shadow: 0 14px 36px rgba(0,0,0,0.55);
-    background: #000 center / 100% 100% no-repeat;
+    background: #000;
+    overflow: hidden;
     transition: box-shadow .18s ease, border-color .18s ease;
   }
+  #photo {
+    position: absolute; inset: 0; pointer-events: none; z-index: 0;
+    background: #000 center / 100% 100% no-repeat;
+  }
+  #tr, #sel, #trbtn { z-index: 1; }
   .frame:hover { border-color: rgba(150,205,255,0.95); box-shadow: 0 16px 40px rgba(0,0,0,0.6); }
   body:not(:focus-within) .frame { }
-  /* 入场/出场都等窗口真正 show 后再播，避免藏在隐藏窗口里播完。
-     果冻要克制：轻微过冲和 4–8% 轴向差，照片全程保持可辨认；不用旋转和模糊。
-     历史飞入必须在 show 前就摆到缩略图，否则 inset 会先铺满覆盖窗口，看起来像全屏。 */
+  /* 历史打开：iOS 相册式共享元素展开。第一帧严丝合缝盖在被点缩略图上（位置、大小、圆角、裁切），
+     藏起原图后，clip + 图片裁切与矩形一起从缩略图插值到居中完整钉图（约 420ms，
+     cubic-bezier(0.32, 0.72, 0, 1)，位置/缩放同一条曲线，无轴向压痪、几乎不过冲）。
+     必须在 show 前就摆到缩略图。截图钉上（无 from）用一次轻柔波浪浮动，不做左右弹性抖动。关闭保持 jellyOut。 */
   .frame { transform-origin: 50% 50%; }
-  body.pop:not(.from) .frame { opacity: 0; transform: scale(.90, .86); }
-  body.pop:not(.from).in .frame { animation: jellyIn .4s ease-out both; }
-  @keyframes jellyIn {
-    0%   { opacity: 0; transform: scale(.90, .86); }
-    40%  { opacity: 1; transform: scale(1.06, 1.10); }
-    62%  { transform: scale(1.02, .97); }
-    82%  { transform: scale(.99, 1.02); }
+  body.pop:not(.from) .frame { opacity: 0; transform: translateY(10px); }
+  body.pop:not(.from).in .frame { animation: waveFloat .52s ease-in-out both; }
+  @keyframes waveFloat {
+    0%   { opacity: 0; transform: translateY(10px) scale(1, 1); }
+    22%  { opacity: 1; transform: translateY(-7px) scale(1.014, 0.986); }
+    48%  { opacity: 1; transform: translateY(3.5px) scale(0.993, 1.008); }
+    74%  { opacity: 1; transform: translateY(-1.5px) scale(1.004, 0.997); }
     100% { opacity: 1; transform: none; }
   }
-  /* 飞入：摆好位置后一直可见（窗口本身是隐藏的），show 后立即播放飞入动画。 */
+  /* 飞入全程可见。落地后也不改 opacity，更不能在去掉 class 后再藏起来。 */
   body.pop.from .frame { opacity: 1; will-change: transform; }
+  /* 覆盖窗落地后不要改成 inset 铺满大窗。蓝边用内描边，不占用内容尺寸。 */
+  body.from.settled:not(.cover) .frame { inset: calc(var(--pad, 24px) - 1.5px); }
+  body.cover.settled .frame {
+    border: 0;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.55), inset 0 0 0 1.5px rgba(120,185,255,0.75);
+  }
+  body.cover.settled .frame:hover {
+    box-shadow: 0 16px 40px rgba(0,0,0,0.6), inset 0 0 0 1.5px rgba(150,205,255,0.95);
+  }
   body.closing .frame { animation: jellyOut .38s cubic-bezier(.32,.02,.4,1) both !important; }
   @keyframes jellyOut {
     0%   { opacity: 1; transform: none; }
-    18%  { opacity: 1; transform: scale(1.04, .99); }
-    100% { opacity: 0; transform: scale(.88, .92); }
+    22%  { opacity: 1; transform: scale(1.06, .98); }
+    100% { opacity: 0; transform: scale(.90, .94); }
   }
   #badge {
     position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
@@ -77,10 +93,11 @@
 </style>
 </head>
 <body>
-<div class="frame" id="frame"><div id="tr"></div><div id="sel"></div><button id="trbtn"></button></div>
+<div class="frame" id="frame"><div id="photo"></div><div id="tr"></div><div id="sel"></div><button id="trbtn"></button></div>
 <div id="badge"></div>
 <script>
 const frame = document.getElementById('frame'), badge = document.getElementById('badge')
+const photo = document.getElementById('photo')
 const trLayer = document.getElementById('tr'), trBtn = document.getElementById('trbtn')
 let badgeTimer = null
 let base = null, img = null
@@ -91,7 +108,8 @@ window.pin.onInit(async ({ src, pad, pop, from, baseW, baseH, fly }) => {
   img = new Image()
   img.src = src
   try { await img.decode() } catch {}
-  frame.style.backgroundImage = `url("${src}")`
+  if (photo) photo.style.backgroundImage = `url("${src}")`
+  else frame.style.backgroundImage = `url("${src}")`
   if (pop) {
     document.body.classList.add('pop')
     if (from) document.body.classList.add('from')
@@ -99,10 +117,17 @@ window.pin.onInit(async ({ src, pad, pop, from, baseW, baseH, fly }) => {
   // 窗口还是 hidden 时就把框摆到缩略图；摆失败则去掉 from，后面按正常尺寸弹出，避免全屏或隐形。
   if (fly && !armFly(fly)) document.body.classList.remove('from')
   else if (from && !fly) document.body.classList.remove('from')
+  if (window.pin.onLayout) {
+    window.pin.onLayout((info) => {
+      if (info && info.fly) armFly(info)
+      else if (document.body.classList.contains('from') && !(info && info.fly)) document.body.classList.remove('from')
+      requestAnimationFrame(() => requestAnimationFrame(() => window.pin.layoutOk && window.pin.layoutOk()))
+    })
+  }
   requestAnimationFrame(() => requestAnimationFrame(() => window.pin.ready({ fly: !!flyArmed })))
 })
 
-let flyRaf = 0, flying = false, popped = false, settleLayout = false, flyArmed = null
+let flyRaf = 0, flying = false, popped = false, settleLayout = false, flyArmed = null, coverActive = false, shrinkPromise = null
 function cancelFly() {
   if (flyRaf) { cancelAnimationFrame(flyRaf); flyRaf = 0 }
   flying = false
@@ -112,48 +137,51 @@ function resetFrameLayout() {
   settleLayout = false
   flyArmed = null
   document.body.classList.add('settled')
+  document.body.classList.remove('fly-on')
   frame.style.inset = ''
   frame.style.left = frame.style.top = frame.style.width = frame.style.height = ''
   frame.style.transform = 'none'
   frame.style.filter = 'none'
   frame.style.opacity = ''
   frame.style.transformOrigin = ''
+  clearFlyChrome()
 }
 function lerp(a, b, t) { return a + (b - a) * t }
-function springPos(t) {
-  if (t >= 1) return 1
-  // ~8% 过冲，软着陆
-  return 1 - Math.exp(-7.2 * t) * Math.cos(9.2 * t)
-}
-function springScale(t) {
-  if (t >= 1) return 1
-  // ~6% 过冲
-  return 1 - Math.exp(-7.8 * t) * Math.cos(8.8 * t)
-}
-function jellyAxis(t) {
-  const keys = [
-    [0.00, 1.00, 1.00],
-    [0.28, 1.05, 0.97],
-    [0.50, 0.97, 1.05],
-    [0.72, 1.03, 0.99],
-    [1.00, 1.00, 1.00],
-  ]
-  if (t <= 0) return [keys[0][1], keys[0][2]]
-  for (let i = 1; i < keys.length; i++) {
-    if (t <= keys[i][0]) {
-      const u = (t - keys[i - 1][0]) / (keys[i][0] - keys[i - 1][0])
-      const s = u * u * (3 - 2 * u)
-      return [lerp(keys[i - 1][1], keys[i][1], s), lerp(keys[i - 1][2], keys[i][2], s)]
+// iOS 常用展开曲线：快出后长减速落地，无过冲。位置、缩放、裁切、圆角共用。
+function cubicBezierEase(x1, y1, x2, y2) {
+  const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx
+  const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by
+  const X = (t) => ((ax * t + bx) * t + cx) * t
+  const dX = (t) => (3 * ax * t + 2 * bx) * t + cx
+  const Y = (t) => ((ay * t + by) * t + cy) * t
+  return (x) => {
+    if (x <= 0) return 0
+    if (x >= 1) return 1
+    let t = x
+    for (let i = 0; i < 8; i++) {
+      const err = X(t) - x, d = dX(t)
+      if (Math.abs(err) < 1e-6 || Math.abs(d) < 1e-6) break
+      t = Math.min(1, Math.max(0, t - err / d))
     }
+    return Y(t)
   }
-  return [1, 1]
 }
-function axisMatrix(sa, sp, ang) {
-  const c = Math.cos(ang), s = Math.sin(ang)
-  const a = sa * c * c + sp * s * s
-  const b = (sa - sp) * c * s
-  const d = sa * s * s + sp * c * c
-  return 'matrix(' + a + ',' + b + ',' + b + ',' + d + ',0,0)'
+const iosOpenEase = cubicBezierEase(0.32, 0.72, 0, 1)
+function resetPhoto() {
+  if (!photo) return
+  photo.style.inset = ''
+  photo.style.left = photo.style.top = photo.style.width = photo.style.height = ''
+  photo.style.backgroundSize = ''
+  photo.style.backgroundPosition = ''
+  photo.style.transform = ''
+}
+function clearFlyChrome() {
+  frame.style.border = ''
+  frame.style.borderRadius = ''
+  frame.style.boxShadow = ''
+  frame.style.overflow = ''
+  delete frame.dataset.flyShadow
+  resetPhoto()
 }
 function placeFrame(r) {
   frame.style.inset = 'auto'
@@ -163,81 +191,183 @@ function placeFrame(r) {
   frame.style.height = Math.round(r.h) + 'px'
 }
 function applySettledLayout() {
+  frame.style.transition = 'none'
   frame.style.inset = ''
   frame.style.left = frame.style.top = frame.style.width = frame.style.height = ''
   frame.style.transform = 'none'
   frame.style.filter = 'none'
   frame.style.opacity = ''
   frame.style.transformOrigin = ''
+  clearFlyChrome()
+  frame.style.transition = 'none'
   document.body.classList.add('settled')
+  document.body.classList.remove('fly-on')
 }
-addEventListener('resize', () => { if (settleLayout) applySettledLayout() })
+// 不在 resize 里改布局：Windows 上 setBounds 会连发 resize，中途把 inset 铺满覆盖窗就会闪全屏/抖动。
 
+function rectWH(r) {
+  if (!r) return null
+  const w = r.w != null ? r.w : r.width
+  const h = r.h != null ? r.h : r.height
+  if (r.x == null || r.y == null || w == null || h == null) return null
+  return { x: r.x, y: r.y, w: w, h: h }
+}
 function flyLocals(info) {
-  if (!info || !info.from || !info.to || !info.win) return null
-  const local = (r) => ({ x: r.x - info.win.x, y: r.y - info.win.y, w: r.w, h: r.h })
-  const a = local(info.from)
+  if (!info) return null
+  const win = rectWH(info.win), from = rectWH(info.from), to = rectWH(info.to)
+  if (!win || !from || !to) return null
+  const local = (r) => ({ x: r.x - win.x, y: r.y - win.y, w: r.w, h: r.h })
+  const a = local(from)
   const b = {
-    x: Math.round(local(info.to).x), y: Math.round(local(info.to).y),
-    w: Math.round(local(info.to).w), h: Math.round(local(info.to).h),
+    x: Math.round(local(to).x), y: Math.round(local(to).y),
+    w: Math.round(local(to).w), h: Math.round(local(to).h),
   }
   if (b.w < 1 || b.h < 1 || a.w < 1 || a.h < 1) return null
-  return { a, b }
+  const radius = (info.from && info.from.radius) || 10
+  const fit = (info.from && info.from.fit) || 'fill'
+  return { a, b, radius, fit }
 }
-function paintFly(loc, ePos, eSize, t) {
+function imagePlacement(loc, e) {
+  // 起点按缩略图实际 object-fit：fill 铺满卡片；cover 则居中裁切，只露出卡片里那一块。
+  // 终点是完整比例铺满钉图矩形。过程中连续插值，被裁掉的部分随着窗口长大逐渐露出，而不是整张未裁切图做 scale。
   const { a, b } = loc
-  const fromSX = a.w / b.w, fromSY = a.h / b.h
-  const fromTX = (a.x + a.w / 2) - (b.x + b.w / 2)
-  const fromTY = (a.y + a.h / 2) - (b.y + b.h / 2)
-  const sx = lerp(fromSX, 1, eSize)
-  const sy = lerp(fromSY, 1, eSize)
-  const tx = lerp(fromTX, 0, ePos)
-  const ty = lerp(fromTY, 0, ePos)
-  const [sa, sp] = jellyAxis(t)
-  const ang = Math.atan2(-fromTY, -fromTX)
-  frame.style.transform = 'translate(' + tx.toFixed(2) + 'px,' + ty.toFixed(2) + 'px) ' + axisMatrix(sa, sp, ang) + ' scale(' + sx + ',' + sy + ')'
+  const end = { x: b.x, y: b.y, w: b.w, h: b.h }
+  let start
+  if (loc.fit === 'cover') {
+    const s0 = Math.max(a.w / b.w, a.h / b.h)
+    start = { w: b.w * s0, h: b.h * s0, x: a.x + (a.w - b.w * s0) / 2, y: a.y + (a.h - b.h * s0) / 2 }
+  } else {
+    start = { x: a.x, y: a.y, w: a.w, h: a.h }
+  }
+  return {
+    x: lerp(start.x, end.x, e),
+    y: lerp(start.y, end.y, e),
+    w: lerp(start.w, end.w, e),
+    h: lerp(start.h, end.h, e),
+  }
+}
+function paintFlyChrome(loc, e, sx, sy) {
+  // 视觉圆角从卡片 10px 收到终点 0；值写在未缩放的框上，所以要除以 scale。
+  // 阴影只在展开开始写一次，避免每帧改 box-shadow 反复光栅化导致抖。
+  // 展开过程无 1.5px 实心蓝边；落地后用内描边套上，不改内容尺寸、不隐藏窗口。
+  const s = Math.max(sx, 0.0001), t = Math.max(sy, 0.0001)
+  const visR = lerp(loc.radius || 10, 0, e)
+  frame.style.transition = 'none'
+  frame.style.border = '0'
+  frame.style.overflow = 'hidden'
+  frame.style.borderRadius = (visR / s).toFixed(2) + 'px / ' + (visR / t).toFixed(2) + 'px'
+  if (frame.dataset.flyShadow !== '1') {
+    frame.dataset.flyShadow = '1'
+    const s0 = Math.max(loc.a.w / loc.b.w, 0.0001), t0 = Math.max(loc.a.h / loc.b.h, 0.0001)
+    frame.style.boxShadow = '0 ' + (14 / t0).toFixed(2) + 'px ' + (28 / ((s0 + t0) / 2)).toFixed(2) + 'px rgba(0,0,0,0.4)'
+  }
+}
+function paintFly(loc, e) {
+  const { a, b } = loc
+  // 可见窗口从缩略图矩形插值到终点矩形，框停在终点、只用 transform 映射。
+  const rx = lerp(a.x, b.x, e), ry = lerp(a.y, b.y, e)
+  const rw = lerp(a.w, b.w, e), rh = lerp(a.h, b.h, e)
+  const sx = rw / b.w, sy = rh / b.h
+  frame.style.transformOrigin = '0 0'
+  frame.style.transform = 'translate3d(' + (rx - b.x).toFixed(3) + 'px,' + (ry - b.y).toFixed(3) + 'px,0) scale(' + sx.toFixed(5) + ',' + sy.toFixed(5) + ')'
+  if (photo) {
+    if (loc.fit === 'cover') {
+      // 裁切用同一合成层的 transform，不要每帧改 background-size（会重新解码/光栅化，画面一抖一抖）。
+      const img = imagePlacement(loc, e)
+      const lx = (img.x - rx) / sx, ly = (img.y - ry) / sy
+      const lw = img.w / sx, lh = img.h / sy
+      photo.style.backgroundSize = '100% 100%'
+      photo.style.backgroundPosition = 'center'
+      photo.style.transformOrigin = '0 0'
+      photo.style.transform = 'translate3d(' + lx.toFixed(3) + 'px,' + ly.toFixed(3) + 'px,0) scale(' + (lw / b.w).toFixed(5) + ',' + (lh / b.h).toFixed(5) + ')'
+    } else {
+      photo.style.transform = 'none'
+      photo.style.backgroundSize = ''
+      photo.style.backgroundPosition = ''
+    }
+  }
+  paintFlyChrome(loc, e, sx, sy)
 }
 function armFly(info) {
   const loc = flyLocals(info)
   if (!loc) return false
   flyArmed = loc
   placeFrame(loc.b)
-  frame.style.transformOrigin = '50% 50%'
   frame.style.filter = 'none'
-  paintFly(loc, 0, 0, 0)
+  paintFly(loc, 0)
+  document.body.classList.add('fly-on')
   return true
 }
-async function finishSettle() {
-  settleLayout = true
-  try {
-    if (window.pin.settle) await window.pin.settle()
-  } finally {
-    applySettledLayout()
-    settleLayout = false
+function setCoverMode(on) {
+  coverActive = !!on
+  if (!on && window.pin.passthrough) window.pin.passthrough(false)
+}
+
+function pointerOnFrame(e) {
+  if (!e) return false
+  const r = frame.getBoundingClientRect()
+  return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
+}
+function syncPassthrough(e) {
+  if (!coverActive || !window.pin.passthrough) return
+  window.pin.passthrough(!pointerOnFrame(e))
+}
+addEventListener('mousemove', syncPassthrough)
+addEventListener('mouseleave', () => { if (coverActive && window.pin.passthrough) window.pin.passthrough(true) })
+
+// 展开结束后绝不用 opacity 0→1 或 hide/show 缩窗：用户会看成「闪一下再显示」。
+// 覆盖大窗保持着，画面停在终点矩形；拖动平移整个覆盖窗，缩放只改框的位置/尺寸（窗口只扩大不缩小）。
+function finishOpenLand(loc) {
+  if (loc) paintFly(loc, 1)
+  frame.style.transform = 'none'
+  frame.style.filter = 'none'
+  frame.style.opacity = '1'
+  frame.style.transition = 'none'
+  frame.style.border = '0'
+  frame.style.borderRadius = '0'
+  frame.style.overflow = 'hidden'
+  if (photo) {
+    photo.style.transform = 'none'
+    photo.style.backgroundSize = ''
+    photo.style.backgroundPosition = ''
+  }
+  delete frame.dataset.flyShadow
+  frame.style.boxShadow = ''
+  document.body.classList.add('settled', 'cover')
+  document.body.classList.remove('fly-on')
+  setCoverMode(true)
+  syncPassthrough()
+  if (window.pin.landed) window.pin.landed()
+}
+function prepareInteraction() {
+  if (flying) {
+    cancelFly()
+    flying = false
+    if (flyArmed) finishOpenLand(flyArmed)
   }
 }
 
 async function playFly(info) {
-  // 框停在终点尺寸/位置，只用 transform 从缩略图飞过来，结束时正好是 none。
-  if (info) armFly(info)
-  const loc = (info && flyLocals(info)) || flyArmed
+  // 框事先停在终点尺寸/位置，只用 transform 从缩略图放大并移到屏幕中间，结束时正好是 none。
+  // 窗口已经可见后不要再 armFly：placeFrame 会先把框放到终点尺寸，中间若被画出来就是「闪一下」。
+  const loc = flyArmed || (info && flyLocals(info))
   if (!loc) {
-    await finishSettle()
+    setCoverMode(false)
+    document.body.classList.add('settled')
     return
   }
+  flyArmed = loc
+  // 从当前已对准缩略图的姿态起步，不要重新 placeFrame。
+  paintFly(loc, 0)
   flying = true
-  // 确保窗口已经完全显示并稳定，等待多帧
-  await new Promise(resolve => requestAnimationFrame(() =>
-    requestAnimationFrame(() =>
-      requestAnimationFrame(resolve)
-    )
-  ))
+  setCoverMode(true)
+  syncPassthrough()
   const dur = 420, t0 = performance.now()
   await new Promise((resolve) => {
     const step = (now) => {
       if (!flying) { resolve(); return }
       const t = Math.min(1, (now - t0) / dur)
-      paintFly(loc, springPos(t), springScale(t), t)
+      paintFly(loc, iosOpenEase(t))
       if (t < 1) flyRaf = requestAnimationFrame(step)
       else { flyRaf = 0; resolve() }
     }
@@ -245,39 +375,43 @@ async function playFly(info) {
   })
   if (!flying) return
   flying = false
-  frame.style.transform = 'none'
-  frame.style.filter = 'none'
-  frame.style.opacity = ''
-  await finishSettle()
+  finishOpenLand(loc)
 }
 if (window.pin.onSettled) window.pin.onSettled(() => {
-  if (flying || settleLayout) {
+  if (flying || settleLayout || coverActive) {
     flying = false
     if (flyRaf) { cancelAnimationFrame(flyRaf); flyRaf = 0 }
-    applySettledLayout()
+    if (settleLayout) applySettledLayout()
   }
 })
-if (window.pin.onShown) {
-  window.pin.onShown((info) => {
-    if (popped) return
-    popped = true
-    document.body.classList.add('in')
-    // 飞入动画立即开始，不等待
-    if ((info && info.fly) || flyArmed) {
-      requestAnimationFrame(() => playFly(info && info.fly ? info : null))
-    }
-  })
+function revealFirstFrame() {
+  if (window.pin.firstFrame) window.pin.firstFrame()
 }
-setTimeout(() => {
+
+function startOpenMotion(info, mayRearm) {
   if (popped) return
   popped = true
-  document.body.classList.add('in')
-  if (flyArmed) {
-    requestAnimationFrame(() => playFly(null))
-  } else {
-    document.body.classList.add('settled')
-  }
-}, 160)
+  // 仅在窗口仍是 opacity 0 时，按实际 bounds 再对准缩略图。露出之后绝不再 armFly。
+  if (mayRearm && info && info.fly) armFly(info)
+  if (flyArmed) paintFly(flyArmed, 0)
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (flyArmed) paintFly(flyArmed, 0)
+    // 先藏原图（钉图此时仍是 opacity 0，已对准悬停位置），再露出，避免 focus 取消 :hover 时原图掉 3px。
+    if (flyArmed && window.pin.coverThumb) window.pin.coverThumb(true)
+    requestAnimationFrame(() => {
+      revealFirstFrame()
+      document.body.classList.add('in')
+      if (flyArmed) requestAnimationFrame(() => playFly(null))
+      else document.body.classList.add('settled')
+    })
+  }))
+}
+if (window.pin.onShown) {
+  window.pin.onShown((info) => startOpenMotion(info, true))
+}
+setTimeout(() => {
+  startOpenMotion(null, false)
+}, 400)
 
 function close() {
   if (document.body.classList.contains('closing')) return
@@ -287,13 +421,8 @@ function close() {
 }
 window.pin.onClosing(close)
 
-async function startDrag() {
-  if (flying) {
-    flying = false
-    cancelFly()
-    if (window.pin.settle) await window.pin.settle()
-    resetFrameLayout()
-  }
+function startDrag() {
+  prepareInteraction()
   window.pin.drag(true)
 }
 
@@ -330,7 +459,9 @@ addEventListener('keydown', (e) => {
 addEventListener('contextmenu', (e) => { e.preventDefault(); window.pin.menu() })
 addEventListener('wheel', (e) => {
   e.preventDefault()
-  window.pin.wheel(e.deltaY < 0, e.clientX, e.clientY)
+  const up = e.deltaY < 0, ox = e.clientX, oy = e.clientY
+  prepareInteraction()
+  window.pin.wheel(up, ox, oy)
 }, { passive: false })
 window.pin.onScale((s) => {
   frame.style.setProperty('--s', s)
@@ -339,6 +470,14 @@ window.pin.onScale((s) => {
   badge.classList.add('show')
   clearTimeout(badgeTimer)
   badgeTimer = setTimeout(() => badge.classList.remove('show'), 700)
+})
+if (window.pin.onFrame) window.pin.onFrame((d) => {
+  if (!d) return
+  if (d.scale != null) frame.style.setProperty('--s', d.scale)
+  if (d.frame && d.frame.w > 0 && d.frame.h > 0) {
+    placeFrame(d.frame)
+    frame.style.transform = 'none'
+  }
 })
 
 // ---- 选字 ----

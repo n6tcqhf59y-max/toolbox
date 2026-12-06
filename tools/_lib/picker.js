@@ -23,7 +23,7 @@
 
 const path = require('path')
 const { BrowserWindow, ipcMain, globalShortcut, screen } = require('electron')
-const { topLevelWindowRects } = require('./win32')
+const { topLevelWindowRects, excludeFromCapture } = require('./win32')
 
 // 把这块屏上的窗口矩形换成 DIP、相对该屏左上角，并裁到屏内。z 序保持（上面的在前）。
 // 必须在框选窗口创建之前取，不然最上面永远是框选窗口自己。
@@ -112,6 +112,7 @@ function openPicker({ display, image, buttons = [], enterAll = false, hint = '',
     w.setBounds(b)
     w.showInactive()
     w.setBounds(b) // 跨缩放比的副屏上，第一次 setBounds 会按主屏缩放算错，show 后再校一次
+    excludeFromCapture(w)   // 别被别的抓屏（或二次截图）拍进画面
     const wcId = w.webContents.id
     let size = null, k = 1
 
@@ -200,6 +201,7 @@ async function warmupPicker(display = screen.getPrimaryDisplay()) {
   w.setBounds(b)
   w.showInactive()
   w.setBounds(b)
+  excludeFromCapture(w)
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   const js = (code) => w.isDestroyed() ? null : w.webContents.executeJavaScript(code).catch(() => null)
   try {

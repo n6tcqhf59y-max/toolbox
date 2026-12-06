@@ -5,6 +5,7 @@
 
 const path = require('path')
 const { BrowserWindow, screen } = require('electron')
+const { excludeFromCapture } = require('./win32')
 
 const W = 360, H = 76
 let cur = null // { win, timer }
@@ -28,6 +29,7 @@ function showNotice({ text = '已复制到剪贴板', display, ms = 3200, icon =
   win.webContents.once('did-finish-load', () => {
     if (win.isDestroyed()) return
     win.showInactive(); win.setBounds(bounds)
+    excludeFromCapture(win)   // 截图别把提示胶囊拍进去
     if (onShow) try { onShow(win) } catch {}
     // 窗口真正上屏后再开始进场动画，否则动画在隐藏期间就播完了，看起来是"一下子出来"
     setTimeout(() => { if (!win.isDestroyed()) win.webContents.executeJavaScript("document.body.classList.add('in')").catch(() => {}) }, 40)

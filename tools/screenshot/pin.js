@@ -11,6 +11,7 @@ const fs = require('fs')
 const { app, BrowserWindow, ipcMain, screen, clipboard, Menu, dialog } = require('electron')
 const { showNotice } = require('../_lib/notice')
 const { translateImage } = require('./translate')
+const { excludeFromCapture } = require('../_lib/win32')
 const pp = require('../_lib/ppocr')
 const regions = require('../select-translate/regions')
 const winOcr = require('../select-translate/ocr')
@@ -59,12 +60,70 @@ function coverRect(a, b) {
 function currentContent(pin) {
   return { x: pin.initial.x, y: pin.initial.y, w: pin.baseW * pin.scale, h: pin.baseH * pin.scale }
 }
-function settlePin(pin) {
+function imageRect(pin) {
+  if (pin.cover) {
+    const c = currentContent(pin)
+    return { x: c.x, y: c.y, width: c.w, height: c.h }
+  }
+  return contentBounds(pin)
+}
+// 覆盖窗只扩大、不缩小，避免可见 setBounds 缩窗闪一下。
+function ensureWindowCovers(pin, c) {
+  const need = {
+    x: Math.round(c.x - PAD), y: Math.round(c.y - PAD),
+    width: Math.round(c.w + PAD * 2), height: Math.round(c.h + PAD * 2),
+  }
+  const cur = pin.win.getBounds()
+  const L = Math.min(cur.x, need.x), T = Math.min(cur.y, need.y)
+  const R = Math.max(cur.x + cur.width, need.x + need.width)
+  const B = Math.max(cur.y + cur.height, need.y + need.height)
+  if (L !== cur.x || T !== cur.y || R - L !== cur.width || B - T !== cur.height) {
+    pin.win.setBounds({ x: L, y: T, width: R - L, height: B - T })
+  }
+  return pin.win.getBounds()
+}
+function pushFrame(pin) {
   if (!pin || !pin.win || pin.win.isDestroyed()) return
-  pin.flying = false
+  const win = pin.win.getBounds()
   const c = currentContent(pin)
-  setContent(pin, c.x, c.y, c.w, c.h)
-  try { pin.win.webContents.send('pin-settled') } catch {}
+  try {
+    pin.win.webContents.send('pin-frame', {
+      scale: pin.scale,
+      win: { x: win.x, y: win.y, width: win.width, height: win.height },
+      frame: { x: c.x - win.x, y: c.y - win.y, w: c.w, h: c.h },
+    })
+  } catch {}
+}
+function settlePin(pin) {
+  if (!pin || !pin.win || pin.win.isDestroyed()) return null
+  pin.flying = false
+  pin.cover = false
+  try { pin.win.setIgnoreMouseEvents(false) } catch {}
+  const c = currentContent(pin)
+  const target = {
+    x: Math.round(c.x - PAD), y: Math.round(c.y - PAD),
+    width: Math.round(c.w + PAD * 2), height: Math.round(c.h + PAD * 2),
+  }
+  const cur = pin.win.getBounds()
+  // 已经是目标尺寸就不要再 setBounds，Windows 上一次多余的改 bounds 就会抖一下
+  if (cur.x !== target.x || cur.y !== target.y || cur.width !== target.width || cur.height !== target.height) {
+    pin.win.setBounds(target)
+  }
+  return pin.win.getBounds()
+}
+
+function revealPin(pin) {
+  if (!pin || !pin.win || pin.win.isDestroyed() || pin.revealed) return
+  pin.revealed = true
+  try { pin.win.setOpacity(1) } catch {}
+  if (!pin.win.isVisible()) {
+    try { pin.win.showInactive() } catch {}
+  }
+  try { excludeFromCapture(pin.win) } catch {}
+  try { pin.win.focus() } catch {}
+  if (pin.onShown) { pin.onShown(); pin.onShown = null }
+  if (pin.autoTranslate) { pin.autoTranslate = false; translate(pin) }
+  recognizeText(pin)
 }
 
 function wire() {
@@ -77,37 +136,90 @@ function wire() {
     const to = { x: pin.initial.x, y: pin.initial.y, w: pin.baseW, h: pin.baseH }
     // 只有页面已经把第一帧摆到缩略图时才用覆盖窗飞入；否则直接落到正常钉图尺寸，避免全屏空窗或看不见的图。
     const canFly = !!(pin.popFrom && info && info.fly)
-    // 飞入模式：窗口创建时已经设置为 coverRect，这里不要再设置，避免抖动
-    // 普通模式：需要设置到正常尺寸（副屏缩放比不同，show 后再校一次）
-    if (!canFly) {
-      setContent(pin, to.x, to.y, to.w, to.h)
-    }
+    // 飞入模式：窗口创建时已经是 coverRect，这里绝不能再 setBounds，否则 Windows 在 show 前后会抖/跳。
+    if (!canFly) setContent(pin, to.x, to.y, to.w, to.h)
     pin.flying = canFly
-    // 位置设置好后，等一个事件循环再显示，避免抖动
+    pin.cover = canFly
+    const wb = pin.win.getBounds()
+    try {
+      pin.win.webContents.send('pin-layout', {
+        fly: canFly, pop: !!pin.pop, pad: PAD,
+        win: { x: wb.x, y: wb.y, width: wb.width, height: wb.height },
+        from: canFly ? pin.popFrom : null,
+        to,
+      })
+    } catch {}
+  })
+
+  ipcMain.on('pin-layout-ok', (e) => {
+    const pin = get(e)
+    if (!pin || !pin.win || pin.win.isDestroyed()) return
+    const to = { x: pin.initial.x, y: pin.initial.y, w: pin.baseW, h: pin.baseH }
+    // 先以 opacity 0 进入合成器，等渲染进程确认缩略图/首帧已画完再把透明度打开，避免 Windows 透明窗第一帧闪白/闪黑或闪出 inset 铺满的覆盖窗。
     setImmediate(() => {
       if (pin.win.isDestroyed()) return
-      pin.win.show()
-      pin.win.focus()
+      try { pin.win.setBackgroundColor('#00000000') } catch {}
+      try { pin.win.setOpacity(0) } catch {}
+      pin.win.showInactive()
+      try { excludeFromCapture(pin.win) } catch {}
       const wb = pin.win.getBounds()
       try {
         pin.win.webContents.send('pin-shown', {
-          fly: canFly,
+          fly: !!pin.cover,
           pop: !!pin.pop,
           pad: PAD,
           win: { x: wb.x, y: wb.y, width: wb.width, height: wb.height },
-          from: canFly ? pin.popFrom : null,
+          from: pin.cover ? pin.popFrom : null,
           to,
         })
       } catch {}
-      if (pin.onShown) { pin.onShown(); pin.onShown = null }
-      if (pin.autoTranslate) { pin.autoTranslate = false; translate(pin) }
-      recognizeText(pin)
+      clearTimeout(pin.revealTimer)
+      pin.revealTimer = setTimeout(() => revealPin(pin), 400)
     })
+  })
+
+  ipcMain.on('pin-first-frame', (e) => {
+    const pin = get(e)
+    if (pin) revealPin(pin)
+  })
+
+  // 钉图已经叠在缩略图上之后，再把历史里那张原图藏起来，全程只看到一张在放大。
+  ipcMain.on('pin-cover-thumb', (e, hide) => {
+    const pin = get(e)
+    if (!pin || !pin.historyId) return
+    if (hide) {
+      if (pin.thumbCovered) return
+      pin.thumbCovered = true
+      setHistoryThumbHidden(pin.historyId, true)
+    } else if (pin.thumbCovered) {
+      pin.thumbCovered = false
+      setHistoryThumbHidden(pin.historyId, false)
+    }
   })
 
   ipcMain.handle('pin-settle', (e) => {
     const pin = get(e)
-    if (pin) settlePin(pin)
+    return pin ? settlePin(pin) : null
+  })
+
+  // 先只把窗口藏起来；等渲染进程确认已不可见后再 pin-settle / setBounds，避免同一拍改 bounds 被看到。
+  ipcMain.handle('pin-shrink-begin', (e) => {
+    const pin = get(e)
+    if (!pin || !pin.win || pin.win.isDestroyed()) return null
+    try { pin.win.setOpacity(0) } catch {}
+    return true
+  })
+  ipcMain.on('pin-shrink-end', (e) => {
+    const pin = get(e)
+    if (!pin || !pin.win || pin.win.isDestroyed()) return
+    try { pin.win.setOpacity(1) } catch {}
+  })
+
+  ipcMain.on('pin-passthrough', (e, on) => {
+    const pin = get(e)
+    if (!pin || !pin.win || pin.win.isDestroyed()) return
+    if (on) pin.win.setIgnoreMouseEvents(true, { forward: true })
+    else pin.win.setIgnoreMouseEvents(false)
   })
 
   ipcMain.on('pin-copy-text', (e, text) => {
@@ -116,13 +228,35 @@ function wire() {
 
   ipcMain.on('pin-tr-toggle', (e) => { const pin = get(e); if (pin) translate(pin) })
 
+  ipcMain.on('pin-landed', (e) => {
+    const pin = get(e)
+    if (!pin) return
+    pin.flying = false
+  })
+
   ipcMain.on('pin-drag', (e, on) => {
     const pin = get(e); if (!pin) return
-    if (pin.flying) settlePin(pin)
+    pin.flying = false
     clearInterval(pin.drag)
     pin.drag = null
     if (!on) return
-    const c0 = contentBounds(pin), p0 = screen.getCursorScreenPoint()
+    const p0 = screen.getCursorScreenPoint()
+    // 覆盖窗不要 settle/缩窗：整窗平移，画面本地坐标不变，内容连续可见。
+    if (pin.cover) {
+      const b0 = pin.win.getBounds()
+      const i0 = { x: pin.initial.x, y: pin.initial.y }
+      pin.drag = setInterval(() => {
+        if (pin.win.isDestroyed()) { clearInterval(pin.drag); return }
+        const p = screen.getCursorScreenPoint()
+        const dx = p.x - p0.x, dy = p.y - p0.y
+        pin.win.setBounds({ x: Math.round(b0.x + dx), y: Math.round(b0.y + dy), width: b0.width, height: b0.height })
+        const b = pin.win.getBounds()
+        pin.initial.x = i0.x + (b.x - b0.x)
+        pin.initial.y = i0.y + (b.y - b0.y)
+      }, 8)
+      return
+    }
+    const c0 = contentBounds(pin)
     pin.drag = setInterval(() => {
       if (pin.win.isDestroyed()) { clearInterval(pin.drag); return }
       const p = screen.getCursorScreenPoint()
@@ -132,16 +266,24 @@ function wire() {
 
   ipcMain.on('pin-wheel', (e, { up, ox, oy }) => {
     const pin = get(e); if (!pin) return
-    if (pin.flying) settlePin(pin)
-    const c = contentBounds(pin)
+    pin.flying = false
+    const c = imageRect(pin)
     const next = Math.min(5, Math.max(0.1, pin.scale * (up ? 1.1 : 1 / 1.1)))
     if (next === pin.scale) return
-    pin.scale = next
+    const b = pin.win.getBounds()
+    const cx = b.x + ox, cy = b.y + oy
+    const fx = c.width ? (cx - c.x) / c.width : 0.5
+    const fy = c.height ? (cy - c.y) / c.height : 0.5
     const w = pin.baseW * next, h = pin.baseH * next
-    // 光标下那个点缩放前后不动
-    const fx = (ox - PAD) / c.width, fy = (oy - PAD) / c.height
-    const cx = c.x + (ox - PAD), cy = c.y + (oy - PAD)
-    setContent(pin, cx - fx * w, cy - fy * h, w, h)
+    pin.scale = next
+    const nx = cx - fx * w, ny = cy - fy * h
+    if (pin.cover) {
+      pin.initial = { x: nx, y: ny }
+      ensureWindowCovers(pin, { x: nx, y: ny, w, h })
+      pushFrame(pin)
+    } else {
+      setContent(pin, nx, ny, w, h)
+    }
     e.sender.send('pin-scale', next)
   })
 
@@ -169,9 +311,15 @@ function wire() {
       } },
       { type: 'separator' },
       { label: `原始大小（当前 ${Math.round(pin.scale * 100)}%）`, enabled: pin.scale !== 1, click: () => {
-        const c = contentBounds(pin)
+        const c = imageRect(pin)
         pin.scale = 1
-        setContent(pin, c.x, c.y, pin.baseW, pin.baseH)
+        if (pin.cover) {
+          pin.initial = { x: c.x, y: c.y }
+          ensureWindowCovers(pin, { x: c.x, y: c.y, w: pin.baseW, h: pin.baseH })
+          pushFrame(pin)
+        } else {
+          setContent(pin, c.x, c.y, pin.baseW, pin.baseH)
+        }
         pin.win.webContents.send('pin-scale', 1)
       } },
       { label: '关闭', click: () => pin.win.webContents.send('pin-closing') },
@@ -250,17 +398,30 @@ async function saveAs(pin) {
   fs.writeFileSync(r.filePath, buf)
 }
 
+function setHistoryThumbHidden(id, hide) {
+  if (!id) return
+  try { require('./history').setThumbHidden(id, hide) } catch {}
+}
+
+function actualWinBounds(win, fallback) {
+  try {
+    const b = win.getBounds()
+    if (b && b.width > 0 && b.height > 0) return { x: b.x, y: b.y, width: b.width, height: b.height }
+  } catch {}
+  return { x: fallback.x, y: fallback.y, width: fallback.width, height: fallback.height }
+}
+
 // rect：DIP，相对 display 左上角；image：已裁好的 nativeImage。
 // 返回的 promise 在钉图窗口真正显示出来之后 resolve（调用方这时再关框选层，无缝衔接）。
 // pop：弹出入场（历史点开会飞，截图钉上是原地弹性弹出）。
-// from：历史缩略图的屏幕 DIP 矩形；窗口先覆盖起点和终点，由页面做弹性飞入。
+// from：历史缩略图的屏幕 DIP 矩形；窗口先覆盖起点和终点，由页面用 transform 从原处放大并移到屏幕中间。
 // translate：显示出来后立刻开始翻译（截图框选时点的"翻译"）。
 function openPin({ display, rect, image, pop = false, translate = false, from = null }) {
   wire()
   return new Promise((resolve) => {
     const x = display.bounds.x + rect.x, y = display.bounds.y + rect.y
     const popFrom = (pop && from && from.w > 8 && from.h > 8)
-      ? { x: from.x, y: from.y, w: from.w, h: from.h }
+      ? { x: from.x, y: from.y, w: from.w, h: from.h, id: from.id || null, radius: from.radius || 10, fit: from.fit || 'fill' }
       : null
     const dest = { x, y, w: rect.width, h: rect.height }
     const start = popFrom
@@ -269,29 +430,42 @@ function openPin({ display, rect, image, pop = false, translate = false, from = 
     const win = new BrowserWindow({
       x: start.x, y: start.y,
       width: start.width, height: start.height,
-      show: false, frame: false, transparent: true, backgroundColor: '#00000000',
+      show: false, opacity: 0, frame: false, transparent: true, backgroundColor: '#00000000',
       resizable: false, maximizable: false, minimizable: false, fullscreenable: false,
       skipTaskbar: true, alwaysOnTop: true, hasShadow: false, thickFrame: false,
-      webPreferences: { preload: path.join(__dirname, 'pin-preload.js'), contextIsolation: true },
+      enableLargerThanScreen: true,
+      webPreferences: { preload: path.join(__dirname, 'pin-preload.js'), contextIsolation: true, backgroundThrottling: false },
     })
     win.setAlwaysOnTop(true, 'screen-saver')
     const pin = {
       win, image, baseW: rect.width, baseH: rect.height, scale: 1, drag: null,
       initial: { x, y }, onShown: resolve, tr: null, autoTranslate: translate, text: null,
-      popFrom, pop: !!pop, flying: !!popFrom,
+      popFrom, pop: !!pop, flying: !!popFrom, cover: !!popFrom, revealed: false, revealTimer: null,
+      historyId: (from && from.id) || null, thumbCovered: false,
     }
     const id = win.webContents.id
     pins.set(id, pin)
-    win.on('closed', () => { clearInterval(pin.drag); pins.delete(id); if (pin.onShown) pin.onShown() })
+    win.on('closed', () => {
+      clearTimeout(pin.revealTimer); clearInterval(pin.drag); pins.delete(id)
+      if (pin.thumbCovered && pin.historyId) {
+        pin.thumbCovered = false
+        setHistoryThumbHidden(pin.historyId, false)
+      }
+      if (pin.onShown) pin.onShown()
+    })
     win.webContents.once('did-finish-load', () => {
       win.webContents.send('pin-init', {
         src: image.toDataURL(), pad: PAD, pop, from: !!popFrom, baseW: rect.width, baseH: rect.height,
-        // 飞入几何随 init 一起发，页面在 ready/show 之前就能摆到缩略图，避免覆盖窗被 inset 铺满成全屏
-        fly: popFrom ? { win: { x: start.x, y: start.y, width: start.width, height: start.height }, from: popFrom, to: dest } : null,
+        // 飞入几何随 init 一起发，页面在 ready/show 之前就能摆到缩略图，避免覆盖窗被 inset 铺满成全屏。
+        // 用创建后的实际 bounds（可能被系统微调），这样起点能对准缩略图的屏幕矩形。
+        fly: popFrom ? { win: actualWinBounds(win, start), from: popFrom, to: dest } : null,
       })
     })
     win.loadFile(path.join(__dirname, 'pin.html'))
-    setTimeout(() => { if (pin.onShown) { pin.onShown(); pin.onShown = null } }, 3000) // 兜底：别让框选层卡住
+    setTimeout(() => {
+      if (pin.win && !pin.win.isDestroyed()) revealPin(pin)
+      else if (pin.onShown) { pin.onShown(); pin.onShown = null }
+    }, 3000) // 兜底：别让框选层卡住
   })
 }
 

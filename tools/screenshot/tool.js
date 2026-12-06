@@ -30,46 +30,53 @@ async function run() {
     const display = displayUnderCursor()
     // 必须先抓完屏再开框选窗。窗口即使是全透明，一出现悬停菜单/提示也会收掉，
     // 和抓屏并行的话拍到的往往已经是收掉之后的画面。
-    const { image } = await grabDisplay(display)
+    // includeOwn：屏幕翻译 / 选字翻译 / 字幕等浮层也要进图；抓完会暂时藏起它们，
+    // 结束框选再 restore，避免真窗口盖在定住画面上叠成两层。
+    const grabbed = await grabDisplay(display, { includeOwn: true })
+    const { image } = grabbed
     ctx.log(`抓屏 ${image.getSize().width}x${image.getSize().height} 用时 ${Date.now() - t0}ms`)
-    const res = await openPicker({
-      display, image, draw: true,
-      buttons: [
-        { id: 'translate', label: '翻译', icon: 'translate', anim: 'lift', ...(hk ? { key: hk, keyGlobal: false } : {}) },
-        { id: 'pin', label: '钉在屏幕上', icon: 'pin', anim: 'lift' },
-        { id: 'copy', label: '复制', icon: 'copy', anim: 'flash', primary: true, key: 'CommandOrControl+C', menu: [
-          { id: 'save-desktop', label: '保存到桌面', icon: 'desktop', anim: 'flash' },
-          { id: 'save-as', label: '另存为…', icon: 'folder' },
-        ] },
-      ],
-    })
-    if (!res) return
-    // 画过图：页面已经把截图和画的内容合成好了（尺寸和 crop 出来的一样）
-    let shot = res.annotated ? nativeImage.createFromDataURL(res.annotated) : null
-    if (!shot || shot.isEmpty()) shot = image.crop(res.phys)
-    if (res.action === 'copy') {
-      clipboard.writeImage(shot)
-      history.record(shot, res.rect)   // 复制的也进历史（没复制没钉的不留）
-      res.close()
-      showNotice({ text: '截图已复制到剪贴板', display })
-    } else if (res.action === 'pin' || res.action === 'translate') {
-      await openPin({ display, rect: res.rect, image: shot, pop: true, translate: res.action === 'translate' })
-      res.close()
-      history.record(shot, res.rect)
-    } else if (res.action === 'save-desktop') {
-      res.close()
-      const file = uniquePath(app.getPath('desktop'), `截图_${stamp()}.png`)
-      try {
-        fs.writeFileSync(file, shot.toPNG())
-        showNotice({ text: '已保存到桌面', display })
-      } catch (e) {
-        ctx.log('保存到桌面失败: ' + e.message)
-        showNotice({ text: '保存失败：' + e.message, display })
-      }
-    } else if (res.action === 'save-as') {
-      res.close()
-      await saveAs(shot, display)
-    } else res.close()
+    try {
+      const res = await openPicker({
+        display, image, draw: true,
+        buttons: [
+          { id: 'translate', label: '翻译', icon: 'translate', anim: 'lift', ...(hk ? { key: hk, keyGlobal: false } : {}) },
+          { id: 'pin', label: '钉在屏幕上', icon: 'pin', anim: 'lift' },
+          { id: 'copy', label: '复制', icon: 'copy', anim: 'flash', primary: true, key: 'CommandOrControl+C', menu: [
+            { id: 'save-desktop', label: '保存到桌面', icon: 'desktop', anim: 'flash' },
+            { id: 'save-as', label: '另存为…', icon: 'folder' },
+          ] },
+        ],
+      })
+      if (!res) return
+      // 画过图：页面已经把截图和画的内容合成好了（尺寸和 crop 出来的一样）
+      let shot = res.annotated ? nativeImage.createFromDataURL(res.annotated) : null
+      if (!shot || shot.isEmpty()) shot = image.crop(res.phys)
+      if (res.action === 'copy') {
+        clipboard.writeImage(shot)
+        history.record(shot, res.rect)   // 复制的也进历史（没复制没钉的不留）
+        res.close()
+        showNotice({ text: '截图已复制到剪贴板', display })
+      } else if (res.action === 'pin' || res.action === 'translate') {
+        await openPin({ display, rect: res.rect, image: shot, pop: true, translate: res.action === 'translate' })
+        res.close()
+        history.record(shot, res.rect)
+      } else if (res.action === 'save-desktop') {
+        res.close()
+        const file = uniquePath(app.getPath('desktop'), `截图_${stamp()}.png`)
+        try {
+          fs.writeFileSync(file, shot.toPNG())
+          showNotice({ text: '已保存到桌面', display })
+        } catch (e) {
+          ctx.log('保存到桌面失败: ' + e.message)
+          showNotice({ text: '保存失败：' + e.message, display })
+        }
+      } else if (res.action === 'save-as') {
+        res.close()
+        await saveAs(shot, display)
+      } else res.close()
+    } finally {
+      if (grabbed.restore) grabbed.restore()
+    }
   } finally {
     busy = false
   }

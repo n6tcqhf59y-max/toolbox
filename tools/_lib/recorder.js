@@ -1,7 +1,7 @@
 // 录屏核心：ffmpeg ddagrab 抓选区 + （可选）系统声音走命名管道进同一个 ffmpeg。
 // 为什么不用 gdigrab：它每帧 BitBlt(CAPTUREBLT) 抓整个桌面 DC，选区里有透明 / 分层窗口（工具箱、Claude Code 桌面版这类
 // 玻璃窗口）时，这些窗口和鼠标会跟着一闪一闪。ddagrab 走 Desktop Duplication，直接拿 DWM 合成好的画面，不打扰窗口；
-// WDA_EXCLUDEFROMCAPTURE 的窗口（录制红框、控制条）同样拍不到。找不到对应输出时退回 gdigrab。
+// WDA_EXCLUDEFROMCAPTURE 的窗口（录制红框、控制条）同样拍不到。GPU / 远程桌面 / 会议窗口也靠这一路才能拍到画面。找不到对应输出时退回 gdigrab。
 // 录制期间屏幕上有两样东西，都排除出截屏，不会被录进去：
 //   边框窗（点击穿透）——告诉用户录的是哪块
 //   控制条（计时 + 停止）——点停止或再按一次快捷键结束
@@ -19,7 +19,7 @@ const net = require('net')
 const fs = require('fs')
 const { spawn } = require('child_process')
 const { BrowserWindow, ipcMain, screen } = require('electron')
-const { findFfmpeg, ddaOutputs, resetDdaOutputs, dshowAudioDevices, matchDshow } = require('./ffmpeg')
+const { findFfmpeg, ddaOutputs, resetDdaOutputs, ddaOutputFor, dshowAudioDevices, matchDshow } = require('./ffmpeg')
 const { startLoopback } = require('./loopback')
 const { startMic } = require('./micmix')
 const { excludeFromCapture } = require('./win32')
@@ -34,23 +34,7 @@ function wireScreen() {
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, () => resetDdaOutputs())
 }
 
-// display 对应 ddagrab 的哪个输出：按物理尺寸配；尺寸相同的几块屏按从左到右、从上到下的顺序依次对应
-async function ddaOutputFor(display) {
-  const outs = await ddaOutputs()
-  const phys = (d) => screen.dipToScreenRect(null, d.bounds)
-  const me = phys(display)
-  const same = (o) => o.width === me.width && o.height === me.height
-  const cands = outs.filter(same)
-  if (!cands.length) return null
-  const peers = screen.getAllDisplays().map((d) => ({ d, p: phys(d) }))
-    .filter((x) => x.p.width === me.width && x.p.height === me.height)
-    .sort((a, b) => a.p.x - b.p.x || a.p.y - b.p.y)
-  const k = peers.findIndex((x) => x.d.id === display.id)
-  if (k < 0 || peers.length !== cands.length) return null   // 对不上就不赌，退回 gdigrab
-  return { ...cands[k], x: me.x, y: me.y }
-}
-// 探输出要逐个开 ffmpeg（每个零点几秒），启动后在后台先探好，第一次录屏不用等
-setTimeout(() => { ddaOutputs().catch(() => {}) }, 8000)
+// display → ddagrab 输出编号：见 ffmpeg.ddaOutputFor（截图和录屏共用）。探测已在 ffmpeg.js 启动约 1 秒后开始。
 let hudWired = false
 const hudStops = new Map() // webContents.id -> stop()
 const hudPauses = new Map() // webContents.id -> 暂停 / 继续 切换
@@ -183,7 +167,7 @@ async function startRecording({ display, rect, fps = 30, audio = false, mic = fa
     args.push('-movflags', '+faststart', out)
     return args
   }
-  if (!dda) log('ddagrab 没找到对应输出，退回 gdigrab（选区里有透明窗口时可能会闪）')
+  if (!dda) log('ddagrab 没找到对应输出，退回 gdigrab（透明窗口可能会闪；GPU / 远程桌面 / 会议窗口可能是黑的）')
 
   // ---- 屏幕上的边框 + 控制条 ----
   const B = 3

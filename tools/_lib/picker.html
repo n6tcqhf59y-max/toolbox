@@ -201,7 +201,20 @@
 
   /* ---- 画图（cfg.draw）：工具组在按钮条最前面 ---- */
   #ink { position: fixed; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
-  #bar { flex-wrap: wrap; max-width: calc(100vw - 16px); box-sizing: border-box; }
+  #bar { flex-wrap: wrap; max-width: calc(100vw - 16px); box-sizing: border-box; align-items: center; }
+  .bar-grip {
+    width: 16px; height: 36px; flex: none; margin: 0 2px 0 0; padding: 0; border: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: grab; border-radius: 8px; background: transparent;
+  }
+  .bar-grip::before {
+    content: ''; width: 8px; height: 16px;
+    background-image: radial-gradient(circle, rgba(244,247,252,0.58) 1.15px, transparent 1.25px);
+    background-size: 4px 5.3px; background-repeat: space;
+    opacity: .9; pointer-events: none;
+  }
+  .bar-grip:hover { background: rgba(255,255,255,0.12); }
+  body.bar-dragging, body.bar-dragging * { cursor: grabbing !important; user-select: none !important; }
   .tools { display: flex; align-items: center; gap: 2px; padding-right: 6px; margin-right: 2px;
     border-right: 1px solid rgba(255,255,255,0.12); animation: btnIn .3s cubic-bezier(.3,1.3,.5,1) both; }
   .tb {
@@ -226,13 +239,20 @@
   .sz.on i { background: #fff; box-shadow: 0 0 0 2px rgba(80,150,255,0.8); }
   body.tool, body.tool #sel { cursor: crosshair; }
   body.tool-text, body.tool-text #sel { cursor: text; }
+  /* 画笔模糊：系统光标换成一个和笔刷一样大的圆圈 */
+  #bcur { position: fixed; display: none; pointer-events: none; border-radius: 50%; box-sizing: border-box; z-index: 50;
+    border: 1.5px solid rgba(255,255,255,0.95); box-shadow: 0 0 0 1px rgba(0,0,0,0.55), inset 0 0 0 1px rgba(0,0,0,0.35); }
+  body.tool-bpen.bcur-on #bcur { display: block; }
+  body.tool-bpen.bcur-on, body.tool-bpen.bcur-on #sel { cursor: none; }
+  body.tool-num, body.tool-num #sel { cursor: pointer; }   /* 序号工具：Windows 手形光标 */
   /* 文字工具的输入框：透明底、虚线框，字色字号和最后画出来的一样 */
   #textEd {
     position: fixed; display: none; margin: 0; padding: 2px 3px; min-width: 40px; min-height: 1.3em;
     border: 1.5px dashed rgba(255,255,255,0.85); border-radius: 3px; outline: none; resize: none; overflow: hidden;
-    background: rgba(0,0,0,0.12); white-space: pre; line-height: 1.3; cursor: text;
+    background: rgba(0,0,0,0.12); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.3; cursor: text;
     font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; font-weight: 600;
     box-shadow: 0 0 0 1px rgba(0,0,0,0.35);
+    /* 字周围的白边：具体偏移按字号在 JS 里写成 text-shadow，和画布上的描边对齐 */
   }
 
   #toast {
@@ -260,11 +280,15 @@
 <div id="bar"></div>
 <div id="toast"></div>
 <textarea id="textEd" spellcheck="false" rows="1"></textarea>
+<div id="bcur"></div>
 <script>
 const $ = (id) => document.getElementById(id)
 const cv = $('bg'), sel = $('sel'), sizeEl = $('size'), bar = $('bar'), hint = $('hint'), toast = $('toast')
 const body = document.body
-bar.addEventListener('mousedown', (e) => e.stopPropagation())  // 点按钮条空隙别变成重新框选
+bar.addEventListener('mousedown', (e) => {   // 点按钮条：工具按钮照常工作；握把 / 空白处拖动，且不要变成重新框选
+  e.stopPropagation()
+  startBarDrag(e)
+})
 $('dock').addEventListener('mousedown', (e) => e.stopPropagation())
 const ICONS = {
   copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
@@ -287,6 +311,7 @@ let ax = 0, ay = 0, grab = null
 
 window.picker.onInit((data) => {
   cfg = data
+  barPos = null   // 每次新开截图，工具栏回到默认位置，不记住上次拖到哪
   // BGRA -> RGBA，画到物理分辨率的 canvas 上（CSS 铺满 = 1:1 物理像素，不糊）
   cv.width = data.w; cv.height = data.h
   const ctx = cv.getContext('2d')
@@ -480,20 +505,75 @@ function draw() {
   sizeEl.style.top = sy + 'px'
 }
 
-// 按钮条放选区下方右对齐；下面放不下放上面；都放不下放选区里面底部
-function placeBar() {
+// 按钮条默认放选区下方右对齐；下面放不下放上面；都放不下放选区里面底部。
+// 用户拖过之后，本轮截图一直留在拖到的位置；下次重新打开截图再回到默认，不记住位置。
+let barPos = null, barDrag = null
+const BAR_M = 8
+function clampBarPos(left, top) {
+  const bw = bar.offsetWidth || 240, bh = bar.offsetHeight || 48
+  left = Math.min(Math.max(BAR_M, left), Math.max(BAR_M, innerWidth - bw - BAR_M))
+  top = Math.min(Math.max(BAR_M, top), Math.max(BAR_M, innerHeight - bh - BAR_M))
+  return { left, top, bw, bh }
+}
+function defaultBarPos() {
   const bw = bar.offsetWidth || 240, bh = bar.offsetHeight || 48, G = 10
-  let left = Math.min(Math.max(8, r.x + r.width - bw), innerWidth - bw - 8)
+  const left = Math.min(Math.max(BAR_M, r.x + r.width - bw), innerWidth - bw - BAR_M)
   let top, dy
-  if (r.y + r.height + G + bh <= innerHeight - 8) { top = r.y + r.height + G; dy = '-8px' }
-  else if (r.y - G - bh >= 8) { top = r.y - G - bh; dy = '8px' }
+  if (r.y + r.height + G + bh <= innerHeight - BAR_M) { top = r.y + r.height + G; dy = '-8px' }
+  else if (r.y - G - bh >= BAR_M) { top = r.y - G - bh; dy = '8px' }
   else { top = r.y + r.height - bh - G; dy = '8px' }
+  return { left, top, dy, bw, bh }
+}
+function placeBar() {
+  ensureBarGrip()
+  let left, top, dy, bw, bh
+  if (barPos) {
+    const p = clampBarPos(barPos.left, barPos.top)
+    left = p.left; top = p.top; bw = p.bw; bh = p.bh; dy = '-8px'
+    barPos = { left, top }
+  } else {
+    const d = defaultBarPos()
+    left = d.left; top = d.top; dy = d.dy; bw = d.bw; bh = d.bh
+  }
   bar.style.left = left + 'px'; bar.style.top = top + 'px'
   bar.style.setProperty('--dy', dy)
-  bar.style.setProperty('--ox', Math.max(0, r.x + r.width / 2 - left) + 'px')
+  bar.style.setProperty('--ox', Math.max(0, (r ? r.x + r.width / 2 : left) - left) + 'px')
   bar.style.setProperty('--oy', dy === '-8px' ? '0%' : '100%')
-  // 悬停菜单下面放不下就往上弹
   bar.classList.toggle('menu-up', top + bh + 8 + 130 > innerHeight)
+}
+function isBarDragTarget(el) {
+  if (!el || !bar.contains(el)) return false
+  if (el.closest('.bar-grip')) return true
+  if (el.closest('button, .tb, .sw, .btn, .menu, .mi, .slot, a, kbd, .caret, textarea, input, #textEd')) return false
+  return el === bar || (el.classList && (el.classList.contains('sep') || el.classList.contains('tools')))
+}
+function startBarDrag(e) {
+  if (e.button !== 0 || !isBarDragTarget(e.target)) return false
+  e.preventDefault()
+  closeMenu()
+  const rect = bar.getBoundingClientRect()
+  barDrag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top }
+  body.classList.add('bar-dragging')
+  return true
+}
+function moveBarDrag(e) {
+  const p = clampBarPos(e.clientX - barDrag.dx, e.clientY - barDrag.dy)
+  barPos = { left: p.left, top: p.top }
+  bar.style.left = p.left + 'px'
+  bar.style.top = p.top + 'px'
+  bar.classList.toggle('menu-up', p.top + p.bh + 8 + 130 > innerHeight)
+}
+function endBarDrag() {
+  if (!barDrag) return
+  barDrag = null
+  body.classList.remove('bar-dragging')
+}
+function ensureBarGrip() {
+  if (bar.querySelector('.bar-grip')) return
+  const g = document.createElement('div')
+  g.className = 'bar-grip'
+  g.title = '拖动工具栏'
+  bar.prepend(g)
 }
 
 function fix() {
@@ -569,6 +649,7 @@ addEventListener('mousedown', (e) => {
   r = null
 })
 addEventListener('mousemove', (e) => {
+  if (barDrag) { moveBarDrag(e); return }
   if (state === 'draw') { drawMouseMove(e); return }
   if (state === 'resize') { r = resizeRect(rz.h, e.clientX, e.clientY, rz.o); draw(); return }
   if (state === 'fixed' && cfg && cfg.resize) { const h = hitHandle(e.clientX, e.clientY); body.style.cursor = h ? CURSORS[h] : inside(e.clientX, e.clientY) ? 'move' : '' }
@@ -585,6 +666,7 @@ addEventListener('mousemove', (e) => {
   }
 })
 addEventListener('mouseup', (e) => {
+  if (barDrag && e.button === 0) { endBarDrag(); return }
   if (e.button !== 0) return
   if (state === 'draw') { drawMouseUp(e); return }
   if (state === 'press') {
@@ -776,16 +858,47 @@ const TOOL_ICONS = {
   arrow: '<svg viewBox="0 0 24 24"><path d="M5 19L19 5M10 5h9v9"/></svg>',
   pen: '<svg viewBox="0 0 24 24"><path d="M4 20c3-1 4-4 7-7l5-5a2.1 2.1 0 0 1 3 3l-5 5c-3 3-6 4-7 7"/><path d="M14 7l3 3"/></svg>',
   text: '<svg viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg>',
+  num: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M10.3 9.2L12.6 7.6V16.4M10.2 16.4h4.6"/></svg>',
   undo: '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>',
+  mosaic: '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1.5" stroke-dasharray="3 2.2"/><path d="M8 9h3v3H8zM13 12h3v3h-3z" fill="currentColor" stroke="none"/><path d="M13 9h3v3h-3zM8 12h3v3H8z" fill="currentColor" stroke="none" opacity=".4"/></svg>',
+  bpen: '<svg viewBox="0 0 24 24"><path d="M14.5 4.5l5 5-7.5 7.5h-5v-5z"/><path d="M4 20h4" /><path d="M3.5 15.5h2v2h-2zM6 18h2v2H6z" fill="currentColor" stroke="none" opacity=".75"/></svg>',
 }
-const TOOL_TIPS = { rect: '矩形（Shift 正方形）', ellipse: '圆圈（Shift 正圆）', arrow: '箭头', pen: '画笔', text: '文字（Enter 完成，Shift+Enter 换行）' }
+const TOOL_TIPS = { rect: '矩形（Shift 正方形；滚轮调线宽）', ellipse: '圆圈（Shift 正圆；滚轮调线宽）', arrow: '箭头（滚轮调线宽）', pen: '画笔（滚轮调线宽）', text: '文字（Enter 完成，Ctrl+Enter 或 Shift+Enter 换行；到选区右边缘自动换行；滚轮调字号）', num: '序号（点一下标 1、2、3…，可拖动；滚轮调大小）', mosaic: '框选模糊（拖出一个框打码）', bpen: '画笔模糊（按住涂抹打码；滚轮调笔刷大小）' }
 const COLORS = ['#ff3b30', '#ffcc00', '#34c759', '#0a84ff', '#ffffff', '#1c1c1e']
-const WIDTHS = [2, 4, 7], FONTS = [16, 22, 32]
-let tool = null, color = COLORS[0], sizeIdx = 1
+const WIDTHS = [2, 4, 7], FONTS = [16, 22, 32], NUM_R = [10, 13, 17]
+let tool = null, color = COLORS[0], sizeIdx = 1, numR = null, lineW = null, textFs = null   // numR / lineW / textFs：滚轮调过的序号半径 / 线宽 / 字号（null = 用默认档 sizeIdx）
 let shapes = [], draft = null, editing = null, annotated = null
 let ictx = null, kk = 1
+// 模糊（马赛克）：开工具时用原始截图（#bg）算一张整屏马赛克图 mosaicCv，框选 / 画笔只是把它按形状"露"出来，
+// 所以模糊的永远是截图原像素，不会把画上去的红框箭头也糊进去；模糊层画在所有标注下面。
+// 已画好的模糊形状缓存在 blurCv（按 blurKey 判断要不要重建），拖动时只多画正在画的那一笔。
+let mosaicCv = null, blurCv = null, bctx = null, blurKey = '', blurSeq = 0, bpenW = 20
+const BLUR_TYPES = { mosaic: 1, bpen: 1 }
+
+// 记住上次的线宽 / 粗细档 / 序号大小 / 颜色 / 文字字号 / 笔刷：存 localStorage（file:// 页面，默认 session，跟着 userData 走，重启也在）。工具栏位置不记。
+const PREF_KEY = 'toolbox.picker.draw'
+const FONT_MIN = 10, FONT_MAX = 200   // 和滚轮调字号的范围一致
+function loadPrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PREF_KEY) || 'null')
+    if (!p) return
+    if (Number.isInteger(p.sizeIdx) && p.sizeIdx >= 0 && p.sizeIdx < WIDTHS.length) sizeIdx = p.sizeIdx
+    lineW = typeof p.lineW === 'number' && p.lineW >= 1 && p.lineW <= 30 ? p.lineW : null
+    numR = typeof p.numR === 'number' && p.numR >= 7 && p.numR <= 60 ? p.numR : null
+    if (COLORS.includes(p.color)) color = p.color
+    if (typeof p.bpenW === 'number' && p.bpenW >= 6 && p.bpenW <= 90) bpenW = p.bpenW
+    textFs = typeof p.textFs === 'number' && p.textFs >= FONT_MIN && p.textFs <= FONT_MAX ? p.textFs : null
+  } catch (_) {}
+}
+function savePrefs() {
+  try { localStorage.setItem(PREF_KEY, JSON.stringify({ sizeIdx, lineW, numR, color, bpenW, textFs })) } catch (_) {}
+}
+// 线宽 / 字号只靠滚轮调（细/中/粗按钮已去掉）；sizeIdx 只留作默认值：没存过线宽时用 WIDTHS[sizeIdx]（默认 4px），没存过字号时用 FONTS[sizeIdx]（默认 22）
+function setLineW(w) { lineW = w; savePrefs() }
+function setTextFs(fs) { textFs = fs; savePrefs() }
 
 function buildTools() {
+  loadPrefs()
   ink.width = cfg.w; ink.height = cfg.h
   ictx = ink.getContext('2d')
   kk = cfg.w / innerWidth
@@ -801,7 +914,11 @@ function buildTools() {
     return b
   }
   const sep = () => g.appendChild(Object.assign(document.createElement('div'), { className: 'sep' }))
-  for (const t of ['rect', 'ellipse', 'arrow', 'pen', 'text']) {
+  for (const t of ['rect', 'ellipse', 'arrow', 'pen', 'text', 'num']) {
+    mk('tb', TOOL_ICONS[t], TOOL_TIPS[t], () => setTool(tool === t ? null : t)).dataset.tool = t
+  }
+  sep()
+  for (const t of ['mosaic', 'bpen']) {
     mk('tb', TOOL_ICONS[t], TOOL_TIPS[t], () => setTool(tool === t ? null : t)).dataset.tool = t
   }
   sep()
@@ -810,21 +927,15 @@ function buildTools() {
       color = c
       for (const x of g.querySelectorAll('.sw')) x.classList.toggle('on', x === b)
       if (editing) { textEd.style.color = c; editing.color = c }
+      savePrefs()
     })
     b.style.background = c
   }
   sep()
-  WIDTHS.forEach((w, i) => {
-    const b = mk('sz' + (i === sizeIdx ? ' on' : ''), `<i style="width:${w + 3}px;height:${w + 3}px"></i>`,
-      ['细', '中', '粗'][i] + '（文字' + ['小', '中', '大'][i] + '）', () => {
-        sizeIdx = i
-        for (const x of g.querySelectorAll('.sz')) x.classList.toggle('on', x === b)
-        if (editing) { editing.fs = FONTS[i]; textEd.style.fontSize = FONTS[i] + 'px'; fitText() }
-      })
-  })
-  sep()
   mk('tb undo', TOOL_ICONS.undo, '撤销（Ctrl+Z）', () => undo()).disabled = true
-  bar.insertBefore(g, bar.firstChild)
+  ensureBarGrip()
+  const grip = bar.querySelector('.bar-grip')
+  bar.insertBefore(g, grip ? grip.nextSibling : bar.firstChild)
 }
 
 function setTool(t) {
@@ -833,6 +944,10 @@ function setTool(t) {
   for (const b of bar.querySelectorAll('.tb[data-tool]')) b.classList.toggle('on', b.dataset.tool === t)
   body.classList.toggle('tool', !!t && t !== 'text')
   body.classList.toggle('tool-text', t === 'text')
+  body.classList.toggle('tool-num', t === 'num')
+  body.classList.toggle('tool-bpen', t === 'bpen')
+  if (t && BLUR_TYPES[t]) mosaic()   // 先把马赛克图算好，第一笔不卡
+  if (t === 'bpen') syncBcur()
 }
 
 function syncUndo() {
@@ -861,7 +976,7 @@ function drawMouseDown(e) {
     if (tool === 'text' && inside(x, y)) { e.preventDefault(); startText(x, y) }
     return true
   }
-  const ht = inside(x, y) ? hitText(x, y) : null
+  const ht = inside(x, y) ? (hitNum(x, y) || hitText(x, y)) : null
   if (ht) {
     e.preventDefault()
     state = 'draw'; moving = { s: ht, dx: x - ht.x, dy: y - ht.y }
@@ -870,8 +985,10 @@ function drawMouseDown(e) {
   if (tool && inside(x, y)) {
     e.preventDefault()
     if (tool === 'text') { startText(x, y); return true }
+    if (tool === 'num') { addNum(x, y); return true }
     state = 'draw'
-    draft = { type: tool, color, w: WIDTHS[sizeIdx], pts: [[x, y]], x0: x, y0: y, x1: x, y1: y }
+    draft = { type: tool, color, w: tool === 'bpen' ? bpenW : (lineW || WIDTHS[sizeIdx]), pts: [[x, y]], x0: x, y0: y, x1: x, y1: y }
+    if (BLUR_TYPES[tool]) draft.bid = ++blurSeq
     return true
   }
   // 画过东西后选区锁住：里外都不再拖动 / 重框
@@ -880,16 +997,30 @@ function drawMouseDown(e) {
 const clampX = (x) => Math.max(r.x, Math.min(r.x + r.width, x))
 const clampY = (y) => Math.max(r.y, Math.min(r.y + r.height, y))
 function drawMouseMove(e) {
+  if (moving && moving.s.type === 'num') {
+    const s = moving.s, rd = s.rad
+    s.x = Math.max(r.x + rd, Math.min(r.x + r.width - rd, e.clientX - moving.dx))
+    s.y = Math.max(r.y + rd, Math.min(r.y + r.height - rd, e.clientY - moving.dy))
+    redraw()
+    return
+  }
   if (moving) {
-    const b = textBox(moving.s)
-    moving.s.x = Math.max(r.x, Math.min(r.x + r.width - b.w, e.clientX - moving.dx))
-    moving.s.y = Math.max(r.y, Math.min(r.y + r.height - b.h, e.clientY - moving.dy))
+    const s = moving.s, nx = e.clientX - moving.dx, ny = e.clientY - moving.dy
+    s.x = Math.max(r.x, Math.min(r.x + r.width - 20, nx))
+    const b = textBox(s)
+    s.x = Math.max(r.x, Math.min(r.x + r.width - b.w, nx))
+    s.y = Math.max(r.y, Math.min(r.y + r.height - b.h, ny))
     redraw()
     return
   }
   if (!draft) return
   const x = clampX(e.clientX), y = clampY(e.clientY)
   if (draft.type === 'pen') draft.pts.push([x, y])
+  else if (draft.type === 'bpen') {
+    // 画笔模糊不限制在选区里（笔刷可以压着边涂），反正最后会裁到选区
+    const l = draft.pts[draft.pts.length - 1], px = e.clientX, py = e.clientY
+    if (Math.hypot(px - l[0], py - l[1]) >= 1) draft.pts.push([px, py])
+  }
   else {
     draft.x1 = x; draft.y1 = y
     if (e.shiftKey && (draft.type === 'ellipse' || draft.type === 'rect')) {
@@ -905,7 +1036,7 @@ function drawMouseUp() {
   draft = null
   state = 'fixed'
   if (!d) return
-  const tiny = d.type === 'pen' ? d.pts.length < 2 : Math.hypot(d.x1 - d.x0, d.y1 - d.y0) < 4
+  const tiny = d.type === 'pen' ? d.pts.length < 2 : d.type === 'bpen' ? false : Math.hypot(d.x1 - d.x0, d.y1 - d.y0) < 4
   if (!tiny) shapes.push(d)
   redraw(); syncUndo()
 }
@@ -918,10 +1049,108 @@ function redraw() {
   ictx.setTransform(kk, 0, 0, kk, 0, 0)
   ictx.save()
   ictx.beginPath(); ictx.rect(r.x, r.y, r.width, r.height); ictx.clip()
-  for (const s of shapes) paint(ictx, s)
-  if (draft) paint(ictx, draft)
+  const blurs = shapes.filter((q) => BLUR_TYPES[q.type])
+  if (blurs.length || (draft && BLUR_TYPES[draft.type])) {
+    const key = blurs.map((q) => q.bid + ':' + q.w).join(',') + '|' + r.x + ',' + r.y + ',' + r.width + ',' + r.height
+    if (key !== blurKey) rebuildBlur(blurs, key)
+    const b = physRect()
+    ictx.save(); ictx.setTransform(1, 0, 0, 1, 0, 0)
+    if (blurs.length) ictx.drawImage(blurCv, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h)
+    ictx.restore()
+    if (draft && BLUR_TYPES[draft.type]) paintBlur(ictx, draft)
+  }
+  for (const s of shapes) if (!BLUR_TYPES[s.type]) paint(ictx, s)
+  if (draft && !BLUR_TYPES[draft.type]) paint(ictx, draft)
   ictx.restore()
 }
+
+// ---- 模糊（马赛克） ----
+// 整屏马赛克图：先缩小（每格取平均色）再不平滑地放大回去；格子约 10 DIP，选区小时也至少 8 物理像素，足够把字糊掉
+function mosaic() {
+  if (mosaicCv) return mosaicCv
+  const W = cv.width, H = cv.height
+  const cell = Math.max(8, Math.round(10 * kk))
+  const sw = Math.max(1, Math.ceil(W / cell)), sh = Math.max(1, Math.ceil(H / cell))
+  // 分两步缩小（先到 1/2 再到格子大小），平均色更准、没有锯齿亮点
+  const mid = document.createElement('canvas')
+  mid.width = Math.max(1, Math.ceil(W / 2)); mid.height = Math.max(1, Math.ceil(H / 2))
+  const mc = mid.getContext('2d')
+  mc.imageSmoothingEnabled = true; mc.imageSmoothingQuality = 'high'
+  mc.drawImage(cv, 0, 0, mid.width, mid.height)
+  const small = document.createElement('canvas')
+  small.width = sw; small.height = sh
+  const sc = small.getContext('2d')
+  sc.imageSmoothingEnabled = true; sc.imageSmoothingQuality = 'high'
+  sc.drawImage(mid, 0, 0, sw, sh)
+  mosaicCv = document.createElement('canvas')
+  mosaicCv.width = W; mosaicCv.height = H
+  const c = mosaicCv.getContext('2d')
+  c.imageSmoothingEnabled = false
+  c.drawImage(small, 0, 0, sw * cell, sh * cell)
+  return mosaicCv
+}
+// 选区对应的物理像素矩形（和 compose 一样的取整）
+function physRect() {
+  const x = Math.max(0, Math.floor(r.x * kk)), y = Math.max(0, Math.floor(r.y * kk))
+  const w = Math.min(ink.width - x, Math.ceil((r.x + r.width) * kk) - x + 1)
+  const h = Math.min(ink.height - y, Math.ceil((r.y + r.height) * kk) - y + 1)
+  return { x, y, w: Math.max(1, w), h: Math.max(1, h) }
+}
+function rebuildBlur(list, key) {
+  blurKey = key
+  if (!blurCv) { blurCv = document.createElement('canvas'); blurCv.width = ink.width; blurCv.height = ink.height; bctx = blurCv.getContext('2d') }
+  bctx.setTransform(1, 0, 0, 1, 0, 0)
+  bctx.clearRect(0, 0, blurCv.width, blurCv.height)
+  bctx.setTransform(kk, 0, 0, kk, 0, 0)
+  bctx.save()
+  bctx.beginPath(); bctx.rect(r.x, r.y, r.width, r.height); bctx.clip()
+  for (const q of list) paintBlur(bctx, q)
+  bctx.restore()
+}
+// 把马赛克图按形状露出来：c 当前是 DIP 变换（kk），形状做裁剪路径，然后在物理坐标里贴马赛克
+function paintBlur(c, s) {
+  const M = mosaic()
+  let L, T, R, B
+  c.save()
+  c.beginPath()
+  if (s.type === 'mosaic') {
+    L = Math.min(s.x0, s.x1); T = Math.min(s.y0, s.y1); R = Math.max(s.x0, s.x1); B = Math.max(s.y0, s.y1)
+    c.rect(L, T, R - L, B - T)
+  } else {
+    // 画笔：沿笔迹每隔 ≤ 1/4 笔刷宽放一个圆，圆的并集当裁剪区（同向圆用 nonzero 正好是并集）
+    const rad = s.w / 2, step = Math.max(1, s.w / 4), p = s.pts
+    L = Infinity; T = Infinity; R = -Infinity; B = -Infinity
+    const dot = (x, y) => {
+      c.moveTo(x + rad, y); c.arc(x, y, rad, 0, Math.PI * 2)
+      if (x - rad < L) L = x - rad; if (y - rad < T) T = y - rad
+      if (x + rad > R) R = x + rad; if (y + rad > B) B = y + rad
+    }
+    dot(p[0][0], p[0][1])
+    for (let i = 1; i < p.length; i++) {
+      const [x0, y0] = p[i - 1], [x1, y1] = p[i]
+      const n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) / step)
+      for (let k = 1; k <= n; k++) dot(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n)
+    }
+  }
+  c.clip()
+  c.setTransform(1, 0, 0, 1, 0, 0)
+  const x = Math.max(0, Math.floor(L * kk)), y = Math.max(0, Math.floor(T * kk))
+  const w = Math.min(M.width, Math.ceil(R * kk) + 1) - x, h = Math.min(M.height, Math.ceil(B * kk) + 1) - y
+  if (w > 0 && h > 0) c.drawImage(M, x, y, w, h, x, y, w, h)
+  c.restore()
+}
+// 画笔模糊的圆形光标
+const bcur = $('bcur')
+let bcurX = -999, bcurY = -999, bcurOverUi = false
+function syncBcur() {
+  const on = tool === 'bpen' && r && (state === 'fixed' || state === 'draw') && inside(bcurX, bcurY) && !editing && (!bcurOverUi || state === 'draw')
+  body.classList.toggle('bcur-on', !!on)
+  if (!on) return
+  const d = bpenW
+  Object.assign(bcur.style, { width: d + 'px', height: d + 'px', left: (bcurX - d / 2) + 'px', top: (bcurY - d / 2) + 'px' })
+}
+addEventListener('mousemove', (e) => { bcurX = e.clientX; bcurY = e.clientY; bcurOverUi = !!(e.target && e.target.closest && e.target.closest('#bar, #dock')); if (tool === 'bpen' || body.classList.contains('bcur-on')) syncBcur() })
+bar.addEventListener('mouseenter', () => body.classList.remove('bcur-on'))
 
 function paint(c, s) {
   c.save()
@@ -957,25 +1186,107 @@ function paint(c, s) {
     c.textBaseline = 'middle'
     const lh = s.fs * 1.3
     // 和输入框里看到的位置对齐：框边 1.5px + padding 2px/3px，每行行高 1.3、字在行中间
-    s.text.split('\n').forEach((ln, i) => c.fillText(ln, s.x + 4.5, s.y + 3.5 + i * lh + lh / 2))
+    // 白边：描边线宽 = 可见边的 2 倍（描边居中，fill 盖住内侧），和输入时的 text-shadow 半径一致
+    c.strokeStyle = TEXT_HALO
+    c.lineWidth = textHaloW(s.fs) * 2
+    c.lineJoin = 'round'; c.lineCap = 'round'
+    const lines = wrapTextLines(s.text, (t) => c.measureText(t).width, textMaxContentW(s.x, s.fs))
+    lines.forEach((ln, i) => {
+      const x = s.x + 4.5, y = s.y + 3.5 + i * lh + lh / 2
+      c.strokeText(ln, x, y)
+      c.fillText(ln, x, y)
+    })
+  } else if (s.type === 'num') {
+    // 空心圈 + 同色数字，圈里透明；圈粗随大小变；一层很淡的阴影，在浅色/同色底上也看得清
+    const rd = s.rad
+    c.shadowColor = 'rgba(0,0,0,0.35)'; c.shadowBlur = 2
+    c.lineWidth = Math.max(1.5, rd * 0.16)
+    c.beginPath(); c.arc(s.x, s.y, rd - c.lineWidth / 2, 0, Math.PI * 2); c.stroke()
+    const t = String(s.n)
+    c.font = `700 ${Math.round(rd * (t.length > 1 ? 1.0 : 1.2))}px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif`
+    c.textAlign = 'center'; c.textBaseline = 'middle'
+    c.fillText(t, s.x, s.y + rd * 0.06)
   }
   c.restore()
 }
 
 // ---- 文字 ----
+// 白边包着每个字（不是整块白底）：可见宽度约字号的 10%，至少 2px。画布先 strokeText 再 fillText（描边居中，内侧被填充盖住）；输入时用一圈 text-shadow 模拟同样的边。
+const TEXT_HALO = '#ffffff'
+function textHaloW(fs) { return Math.max(2, fs * 0.1) }
+function textHaloShadow(fs) {
+  const w = textHaloW(fs), n = 16, parts = []
+  for (let i = 0; i < n; i++) {
+    const a = Math.PI * 2 * i / n
+    parts.push((Math.cos(a) * w).toFixed(2) + 'px ' + (Math.sin(a) * w).toFixed(2) + 'px 0 ' + TEXT_HALO)
+  }
+  return parts.join(',')
+}
+
+// 文字起点在框左上角 + 4.5（1.5 边 + 3 内边距）。可排宽度到选区右边缘，再留出白边，避免描边画出选区。
+const TEXT_INSET_X = 4.5, TEXT_INSET_Y = 3.5
+function textFont(fs) { return `600 ${fs}px "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif` }
+function textMaxContentW(x, fs) {
+  if (!r) return 40
+  return Math.max(1, r.x + r.width - x - TEXT_INSET_X - textHaloW(fs || 22))
+}
+// 按画布测宽折行：先在空格处断，超宽单词/连续中文再按字断开。手动 \n（Ctrl+Enter / Shift+Enter）始终保留。
+function wrapTextLines(text, measure, maxW) {
+  maxW = Math.max(1, maxW)
+  const out = []
+  for (const para of String(text ?? '').split('\n')) {
+    if (para === '') { out.push(''); continue }
+    let line = ''
+    const pushChars = (chunk) => {
+      for (const ch of chunk) {
+        const trial = line + ch
+        if (line && measure(trial) > maxW) { out.push(line); line = ch }
+        else line = trial
+      }
+    }
+    for (const ch of para) {
+      const trial = line + ch
+      if (!line || measure(trial) <= maxW) { line = trial; continue }
+      if (ch === ' ') { out.push(line); line = ''; continue }
+      const sp = line.lastIndexOf(' ')
+      if (sp >= 0) {
+        const rest = line.slice(sp + 1)
+        out.push(line.slice(0, sp))
+        line = ''
+        pushChars(rest + ch)
+      } else {
+        out.push(line)
+        line = ch
+      }
+    }
+    out.push(line)
+  }
+  return out
+}
+
 function startText(x, y) {
-  editing = { type: 'text', x, y, color, fs: FONTS[sizeIdx] }
-  Object.assign(textEd.style, { display: 'block', left: x + 'px', top: y + 'px', color, fontSize: editing.fs + 'px' })
+  editing = { type: 'text', x, y, color, fs: textFs || FONTS[sizeIdx] }
+  Object.assign(textEd.style, { display: 'block', left: x + 'px', top: y + 'px', color, fontSize: editing.fs + 'px', textShadow: textHaloShadow(editing.fs) })
   textEd.value = ''
   fitText()
   textEd.focus()   // 按下时已 preventDefault，焦点不会被抢回去；立即拿焦点，第一个字不丢
 }
 function fitText() {
   if (!editing) return
-  textEd.style.width = '40px'; textEd.style.height = 'auto'
-  const maxW = Math.max(40, r.x + r.width - editing.x)
-  textEd.style.width = Math.min(maxW, Math.max(40, textEd.scrollWidth + 8)) + 'px'
+  const maxW = textMaxContentW(editing.x, editing.fs)
+  // 先按不换行测自然宽度，够用就收窄；碰到选区右边缘再固定宽度，交给 pre-wrap 自动折行
+  textEd.style.whiteSpace = 'pre'
+  textEd.style.width = '40px'
+  textEd.style.height = 'auto'
+  const natural = Math.max(1, textEd.scrollWidth)
+  const w = Math.min(maxW, Math.max(Math.min(40, maxW), natural))
+  textEd.style.whiteSpace = 'pre-wrap'
+  textEd.style.overflowWrap = 'anywhere'
+  textEd.style.width = w + 'px'
   textEd.style.height = textEd.scrollHeight + 'px'
+  if (textEd.offsetHeight > r.height) editing.y = r.y
+  else editing.y = Math.max(r.y, Math.min(r.y + r.height - textEd.offsetHeight, editing.y))
+  textEd.style.top = editing.y + 'px'
 }
 function endText(keep) {
   const e = editing
@@ -990,7 +1301,19 @@ textEd.addEventListener('input', fitText)
 textEd.addEventListener('keydown', (e) => {
   e.stopPropagation()
   if (e.isComposing) return
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); endText(true) }   // Shift+Enter 换行
+  const enter = e.key === 'Enter' || e.code === 'NumpadEnter' || e.key === 'NumpadEnter'
+  if (enter && (e.ctrlKey || e.metaKey)) {
+    // Ctrl+Enter（含小键盘回车）：插入换行，不结束输入
+    e.preventDefault()
+    if (!document.execCommand('insertText', false, '\n')) {
+      const a = textEd.selectionStart, b = textEd.selectionEnd, v = textEd.value
+      textEd.value = v.slice(0, a) + '\n' + v.slice(b)
+      textEd.setSelectionRange(a + 1, a + 1)
+    }
+    fitText()
+    return
+  }
+  if (enter && !e.shiftKey) { e.preventDefault(); endText(true) }   // Enter 完成；Shift+Enter 仍由输入框自己换行
   else if (e.key === 'Escape') { e.preventDefault(); endText(false) }
 })
 // 还在输入时也能拖：在输入框上按住拖出 4px 就挪整个输入框（不再是框选里面的字）；只点一下照旧放光标
@@ -1008,7 +1331,7 @@ addEventListener('mousemove', (e) => {
   }
   const n = textEd.value.length
   textEd.setSelectionRange(n, n)
-  editing.x = Math.max(r.x, Math.min(r.x + r.width - 40, edDrag.x0 + e.clientX - edDrag.sx))
+  editing.x = Math.max(r.x, Math.min(r.x + r.width - 20, edDrag.x0 + e.clientX - edDrag.sx))
   editing.y = Math.max(r.y, Math.min(r.y + r.height - textEd.offsetHeight, edDrag.y0 + e.clientY - edDrag.sy))
   textEd.style.left = editing.x + 'px'; textEd.style.top = editing.y + 'px'
   fitText()
@@ -1027,11 +1350,12 @@ addEventListener('mouseup', () => {
 // 滚轮缩放文字：正在输入的文字直接缩放；否则鼠标压在哪段已写好的文字上就缩放哪段（后写的优先）
 function textBox(s) {
   ictx.save()
-  ictx.font = `600 ${s.fs}px "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif`
-  const lines = s.text.split('\n')
-  const w = Math.max(...lines.map((ln) => ictx.measureText(ln).width)) + 9
+  ictx.font = textFont(s.fs)
+  const maxW = textMaxContentW(s.x, s.fs)
+  const lines = wrapTextLines(s.text, (t) => ictx.measureText(t).width, maxW)
+  const tw = lines.reduce((m, ln) => Math.max(m, ictx.measureText(ln).width), 0)
   ictx.restore()
-  return { x: s.x, y: s.y, w, h: lines.length * s.fs * 1.3 + 7 }
+  return { x: s.x, y: s.y, w: Math.min(maxW, tw) + TEXT_INSET_X * 2, h: Math.max(1, lines.length) * s.fs * 1.3 + TEXT_INSET_Y * 2 }
 }
 addEventListener('wheel', (e) => {
   if (!cfg || !cfg.draw || state !== 'fixed' || !r) return
@@ -1039,12 +1363,108 @@ addEventListener('wheel', (e) => {
   const nf = (v) => Math.max(10, Math.min(200, Math.round(v * f * 2) / 2))
   if (editing) {
     e.preventDefault()
-    editing.fs = nf(editing.fs); textEd.style.fontSize = editing.fs + 'px'; fitText()
+    editing.fs = nf(editing.fs); textEd.style.fontSize = editing.fs + 'px'; textEd.style.textShadow = textHaloShadow(editing.fs); fitText()
+    setTextFs(editing.fs)
     return
   }
-  const s = hitText(e.clientX, e.clientY)
-  if (s) { e.preventDefault(); s.fs = nf(s.fs); redraw() }
+  const x = e.clientX, y = e.clientY
+  const s = hitText(x, y)
+  if (s) { e.preventDefault(); s.fs = nf(s.fs); setTextFs(s.fs); redraw(); return }
+  // 序号：压在哪个序号上就缩放哪个；序号工具开着、没压在别的东西上 → 调之后新标序号的大小（并同步最近一个）
+  if (tool === 'bpen') {
+    e.preventDefault()
+    const d = Math.max(2, Math.round(bpenW * 0.12))
+    bpenW = Math.max(6, Math.min(90, e.deltaY < 0 ? bpenW + d : bpenW - d))
+    savePrefs(); syncBcur(); showWTip(x, y, bpenW, '笔刷')
+    return
+  }
+  const nb = hitNum(x, y)
+  if (nb) { e.preventDefault(); nb.rad = clampR(nb.rad * f); numR = nb.rad; savePrefs(); redraw(); return }
+  // 红框 / 圆圈 / 箭头 / 画笔：压在哪条线上（或框里）就调那条线的粗细，后画的优先
+  const ln = hitLine(x, y)
+  if (ln) { e.preventDefault(); ln.w = stepW(ln.w, e.deltaY < 0); setLineW(ln.w); redraw(); showWTip(x, y, ln.w); return }
+  if (tool === 'num') {
+    e.preventDefault()
+    numR = clampR((numR || NUM_R[sizeIdx]) * f)
+    const last = lastOf('num'); if (last) last.rad = numR
+    savePrefs(); redraw(); return
+  }
+  // 线条类工具开着、鼠标没压在任何线上：调之后新画的线宽，并同步最近画的那个同类形状
+  if (tool === 'rect' || tool === 'ellipse' || tool === 'arrow' || tool === 'pen') {
+    e.preventDefault()
+    const w = stepW(lineW || WIDTHS[sizeIdx], e.deltaY < 0)
+    setLineW(w)
+    const last = lastOf(tool); if (last) last.w = w
+    redraw(); showWTip(x, y, w)
+  }
 }, { passive: false })
+const clampR = (v) => Math.max(7, Math.min(60, v))
+function lastOf(type) {
+  for (let i = shapes.length - 1; i >= 0; i--) if (shapes[i].type === type) return shapes[i]
+  return null
+}
+// ---- 序号 ----
+function addNum(x, y) {
+  const n = shapes.filter((q) => q.type === 'num').length + 1   // 撤销掉最后一个，下一个自然接着这个号
+  const rad = numR || NUM_R[sizeIdx]
+  x = Math.max(r.x + rad, Math.min(r.x + r.width - rad, x))
+  y = Math.max(r.y + rad, Math.min(r.y + r.height - rad, y))
+  shapes.push({ type: 'num', x, y, n, rad, color })
+  redraw(); syncUndo()
+}
+function hitNum(x, y) {
+  for (let i = shapes.length - 1; i >= 0; i--) {
+    const s = shapes[i]
+    if (s.type === 'num' && Math.hypot(x - s.x, y - s.y) <= s.rad + 2) return s
+  }
+  return null
+}
+// ---- 滚轮调线宽 ----
+// 每格 ±1px（细线时）/ 约 ±12%（粗线时），1–30px
+function stepW(w, up) {
+  const d = Math.max(1, Math.round(w * 0.12))
+  return Math.max(1, Math.min(30, Math.round(up ? w + d : w - d)))
+}
+function segDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy
+  const t = l2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0
+  return Math.hypot(px - ax - t * dx, py - ay - t * dy)
+}
+// 压在线上（容差 = 半线宽 + 6px）；矩形 / 圆圈在框里面也算
+function hitLine(x, y) {
+  for (let i = shapes.length - 1; i >= 0; i--) {
+    const s = shapes[i], tol = s.w / 2 + 6
+    if (s.type === 'rect') {
+      const L = Math.min(s.x0, s.x1), R = Math.max(s.x0, s.x1), T = Math.min(s.y0, s.y1), B = Math.max(s.y0, s.y1)
+      if (x >= L - tol && x <= R + tol && y >= T - tol && y <= B + tol) return s
+    } else if (s.type === 'ellipse') {
+      const cx = (s.x0 + s.x1) / 2, cy = (s.y0 + s.y1) / 2
+      const rx = Math.abs(s.x1 - s.x0) / 2 + tol, ry = Math.abs(s.y1 - s.y0) / 2 + tol
+      if (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1) return s
+    } else if (s.type === 'arrow') {
+      if (segDist(x, y, s.x0, s.y0, s.x1, s.y1) <= tol + 2) return s
+    } else if (s.type === 'pen') {
+      const p = s.pts
+      for (let j = 1; j < p.length; j++) if (segDist(x, y, p[j - 1][0], p[j - 1][1], p[j][0], p[j][1]) <= tol) return s
+    }
+  }
+  return null
+}
+// 鼠标旁边短暂显示当前线宽
+let wTip = null, wTipT = 0
+function showWTip(x, y, w, label) {
+  if (!wTip) {
+    wTip = document.createElement('div')
+    Object.assign(wTip.style, { position: 'fixed', zIndex: 99, padding: '3px 8px', borderRadius: '6px', pointerEvents: 'none',
+      font: '600 12px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif', color: '#fff',
+      background: 'rgba(22,26,36,0.85)', boxShadow: '0 4px 12px rgba(0,0,0,0.35)', transition: 'opacity .2s ease' })
+    document.body.appendChild(wTip)
+  }
+  wTip.textContent = (label || '线宽') + ' ' + w + 'px'
+  wTip.style.left = (x + 14) + 'px'; wTip.style.top = (y + 16) + 'px'; wTip.style.opacity = '1'
+  clearTimeout(wTipT)
+  wTipT = setTimeout(() => { wTip.style.opacity = '0' }, 800)
+}
 function hitText(x, y) {
   for (let i = shapes.length - 1; i >= 0; i--) {
     const s = shapes[i]
@@ -1058,7 +1478,7 @@ function hitText(x, y) {
 let moving = null
 addEventListener('mousemove', (e) => {
   if (!cfg || !cfg.draw || !r) return
-  if (state === 'fixed' && !editing) body.style.cursor = hitText(e.clientX, e.clientY) ? 'move' : ''
+  if (state === 'fixed' && !editing) body.style.cursor = (hitNum(e.clientX, e.clientY) || hitText(e.clientX, e.clientY)) ? 'move' : ''
 })
 
 // 合成：选区那块截图 + 画的内容，物理像素，和主进程 crop 的 phys 算法一致

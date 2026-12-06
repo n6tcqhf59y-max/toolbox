@@ -26,6 +26,7 @@ const { spawn } = require('child_process')
 const readline = require('readline')
 const { BrowserWindow, screen, ipcMain } = require('electron')
 const { Translator } = require('../screen-translate/translator')
+const { excludeFromCapture } = require('../_lib/win32')
 
 const WORKER = path.join(__dirname, 'captions-worker.ps1')
 const SILENCE_MS = 6000      // 这么久没新字幕，字幕条淡出
@@ -81,8 +82,10 @@ function createOverlay() {
   overlay.webContents.once('did-finish-load', () => {
     overlayReady = true
     overlay.showInactive(); overlay.setBounds(b)
+    excludeFromCapture(overlay)   // 截图 / 录屏别把字幕条拍进去；show 后系统会重置，要重设
     push()
   })
+  overlay.on('show', () => { if (overlay && !overlay.isDestroyed()) excludeFromCapture(overlay) })
   overlay.loadFile(path.join(__dirname, 'overlay.html'))
 }
 

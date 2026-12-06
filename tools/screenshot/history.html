@@ -121,6 +121,10 @@
   }
   .card:active { transform: scale(.98); }
   .card img { display: block; width: 100%; height: 100%; object-fit: fill; }
+  /* 钉图叠上之前先冻住悬停位移，避免 focus 取消 :hover 时原图先掉下去 3px。
+     对准后再加 .zooming 隐藏，占位不变。 */
+  .card.opening { transform: translateY(-3px); }
+  .card.zooming { visibility: hidden; pointer-events: none; }
 
   .empty {
     margin: 120px auto 0; text-align: center; color: rgba(255,255,255,0.5); font-size: 14px; line-height: 1.9;
@@ -371,6 +375,18 @@ const MAX_UP = 1.35
 let entries = []
 let cards = []
 const openingIds = new Set()
+const hiddenIds = new Set()
+if (window.ph.onThumb) window.ph.onThumb((d) => {
+  if (!d || !d.id) return
+  if (d.hide) hiddenIds.add(d.id)
+  else hiddenIds.delete(d.id)
+  cards.forEach((c) => {
+    if (c.entry && c.entry.id === d.id) {
+      c.el.classList.toggle('zooming', hiddenIds.has(d.id))
+      if (!hiddenIds.has(d.id)) c.el.classList.remove('opening')
+    }
+  })
+})
 
 // 天际线装箱：按照片顺序，优先塞到最靠上、再靠左的空隙，不按整齐行列卡槽。
 function packSkyline(boxes, width, gap) {
@@ -512,9 +528,17 @@ function render(list) {
       openingIds.add(e.id)
       setTimeout(() => openingIds.delete(e.id), 600)
       const r = card.getBoundingClientRect()
-      window.ph.open(e.id, { x: r.left, y: r.top, w: r.width, h: r.height })
+      const radius = parseFloat(getComputedStyle(card).borderRadius) || 10
+      const imgEl = card.querySelector('img')
+      const fit = (imgEl && getComputedStyle(imgEl).objectFit) || 'fill'
+      card.classList.add('opening')
+      window.ph.open(e.id, {
+        x: r.left, y: r.top, w: r.width, h: r.height,
+        screenX: window.screenX, screenY: window.screenY, radius, fit,
+      })
     })
     card.addEventListener('dblclick', (ev) => { ev.preventDefault(); ev.stopPropagation() })
+    if (hiddenIds.has(e.id)) card.classList.add('zooming')
     board.appendChild(card)
     cards.push({ el: card, img, entry: e })
   })

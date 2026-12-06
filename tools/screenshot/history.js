@@ -10,6 +10,7 @@ const path = require('path')
 const fs = require('fs')
 const { app, BrowserWindow, ipcMain, nativeImage, screen } = require('electron')
 const wallpaperBg = require('../../wallpaper-bg')
+const { excludeFromCapture } = require('../_lib/win32')
 
 // 无边框透明 + thickFrame:false 时，Windows 上 win.minimize() 经常是空操作，用 ShowWindow 兜底。
 const SW_MINIMIZE = 6
@@ -140,18 +141,50 @@ function wire() {
     if (image.isEmpty()) return
     let from = null
     if (origin && typeof origin.x === 'number' && win && !win.isDestroyed()) {
-      const b = win.getBounds()
-      from = { x: b.x + origin.x, y: b.y + origin.y, w: origin.w, h: origin.h }
+      let ox, oy, ow = origin.w, oh = origin.h
+      // 优先用渲染进程的 window.screenX/Y + getBoundingClientRect，避免 getBounds 含标题栏/边框或与客户区不一致。
+      if (typeof origin.screenX === 'number' && typeof origin.screenY === 'number') {
+        ox = origin.screenX + origin.x
+        oy = origin.screenY + origin.y
+      } else {
+        const b = (win.getContentBounds && win.getContentBounds()) || win.getBounds()
+        let z = 1
+        try { z = win.webContents.getZoomFactor() || 1 } catch {}
+        ox = b.x + origin.x * z
+        oy = b.y + origin.y * z
+        ow = origin.w * z
+        oh = origin.h * z
+      }
+      from = { x: ox, y: oy, w: ow, h: oh, id: entry.id, radius: origin.radius || 10, fit: origin.fit || 'fill' }
     }
     onOpen(entry, image, from)
   })
   ipcMain.on('ph-close', () => { if (win && !win.isDestroyed()) win.close() })
 }
 
+// 打开放大时把对应缩略图藏起来（占位保留，不重排），钉图关掉后再显示。按 id 计数，避免同一张开了两枚钉图时提前恢复。
+const hiddenThumbs = new Map()
+function setThumbHidden(id, hide) {
+  if (!id) return
+  const n = hiddenThumbs.get(id) || 0
+  const next = hide ? n + 1 : Math.max(0, n - 1)
+  if (next) hiddenThumbs.set(id, next)
+  else hiddenThumbs.delete(id)
+  if (win && !win.isDestroyed()) {
+    try { win.webContents.send('ph-thumb', { id, hide: next > 0 }) } catch {}
+  }
+}
+function syncHiddenThumbs() {
+  if (!win || win.isDestroyed()) return
+  try {
+    for (const [id, n] of hiddenThumbs) win.webContents.send('ph-thumb', { id, hide: n > 0 })
+  } catch {}
+}
+
 function openHistory(opts = {}) {
   wire()
   onOpen = opts.onOpen || null
-  if (win && !win.isDestroyed()) { win.show(); win.focus(); return }
+  if (win && !win.isDestroyed()) { win.show(); win.focus(); excludeFromCapture(win); return }
 
   const wa = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
   const saved = loadBounds()
@@ -205,6 +238,7 @@ function openHistory(opts = {}) {
   function reveal() {
     if (win.isDestroyed() || !loaded) return
     win.show(); win.focus()
+    excludeFromCapture(win)
     pushGeo()
     win.webContents.send('ph-reveal')
   }
@@ -213,6 +247,7 @@ function openHistory(opts = {}) {
     bgKey = ''; lastGeo = ''
     pushBg(); pushGeo()
     reveal()
+    syncHiddenThumbs()
   })
 
   let dragTimer = null
@@ -280,4 +315,4 @@ function openHistory(opts = {}) {
   })
 }
 
-module.exports = { record, openHistory }
+module.exports = { record, openHistory, setThumbHidden }

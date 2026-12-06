@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('ph', {
   onBg: (cb) => ipcRenderer.on('ph-bg', (_e, d) => cb(d)),
   onGeo: (cb) => ipcRenderer.on('ph-geo', (_e, g) => cb(g)),
   onReveal: (cb) => ipcRenderer.on('ph-reveal', () => cb()),
+  onThumb: (cb) => ipcRenderer.on('ph-thumb', (_e, d) => cb(d || {})),
   onMax: (cb) => ipcRenderer.on('ph-maxstate', (_e, on) => cb(!!on)),
   act: (type, extra = {}) => ipcRenderer.send('ph-action', { type, ...extra }),
 })
