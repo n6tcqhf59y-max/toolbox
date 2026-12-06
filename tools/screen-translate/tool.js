@@ -12,6 +12,7 @@ const readline = require('readline');
 const { BrowserWindow, screen } = require('electron');
 const { groupLines } = require('./layout');
 const { Translator } = require('./translator');
+const { cursorToPhysical, findBlockAt, prioritizeQueue, rangeCoversY } = require('./priority');
 const { showNotice } = require('../_lib/notice');
 const { openPanel } = require('./panel');
 
@@ -162,7 +163,29 @@ function onFrame(changed, moved) {
   if (hid) render();
 }
 
+
+// 鼠标下那块文字优先：OCR 横条插队 + 翻译队列插队。浮层点击穿透，只能用 screen 光标。
+function applyCursorPriority() {
+  if (!on || paused || !workerInfo || !translator) return;
+  const d = screen.getPrimaryDisplay();
+  const cur = screen.getCursorScreenPoint();
+  const { x: px, y: py } = cursorToPhysical(cur, d.bounds, workerInfo.sf);
+
+  if (ocrQueue.length > 1) {
+    ocrQueue = prioritizeQueue(ocrQueue, r => rangeCoversY(r, py));
+  }
+
+  // 段落块尚未合成时，仍可按 OCR 行 y 优先横条；有 blocks 再优先翻译
+  if (!blocks.length) return;
+  const pad = 16;
+  const hit = findBlockAt(blocks, px, py, pad);
+  if (!hit) return;
+  if (translator.peek(hit.text) !== undefined) return; // 已译 / 缓存：直接显示，不重翻
+  translator.translate(hit.text, { priority: true }).then(render, () => {});
+}
+
 function tick() {
+  applyCursorPriority();
   // 兜底：画面已经稳了、没有待识别的内容，还挂着「待确认」标记的段落一律放出来，不能让译文一直藏着
   if (stale.size && workerInfo && !dirtyRows.size && !ocrBusy && !ocrQueue.length && Date.now() - lastFrameAt > 1500) {
     stale.clear(); render();
@@ -201,6 +224,7 @@ function tick() {
     if (last && r.y0 <= last.y1) last.y1 = Math.max(last.y1, r.y1); else merged.push({ ...r });
   }
   ocrQueue.push(...merged);
+  applyCursorPriority();
   pumpOcr();
 }
 
@@ -271,6 +295,7 @@ function onOcr(m) {
   for (const b of blocks) {
     if (translator.peek(b.text) === undefined) translator.translate(b.text).then(render, () => {});
   }
+  applyCursorPriority(); // 鼠标下那块插到翻译队头；OCR 队列也重排
   render();
   pumpOcr();
 }
