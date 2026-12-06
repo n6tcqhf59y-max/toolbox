@@ -13,6 +13,7 @@ const { BrowserWindow, screen } = require('electron');
 const { groupLines } = require('./layout');
 const { Translator } = require('./translator');
 const { cursorToPhysical, findBlockAt, prioritizeQueue, rangeCoversY } = require('./priority');
+const { createFocusTracker, resetFocusTracker, stepFocus } = require('./focus');
 const { showNotice } = require('../_lib/notice');
 const { openPanel } = require('./panel');
 
@@ -31,6 +32,7 @@ let blocks = [];              // 合并后的段落
 let stale = new Set();        // 所在区域刚变过、等重新识别的段落 key
 let dirtyRows = new Set(), lastFrameAt = 0, firstDirtyAt = 0;
 let ocrQueue = [], ocrBusy = false, reqSeq = 1, reqRanges = new Map();
+let focus = createFocusTracker();   // 鼠标对准反馈（高亮 / 识别中 / 原文→译文）
 let tickTimer = null, holdTimer = null, renderTimer = null;
 let held = false, statusMsg = null, lastStatus = '';
 let paused = false, panel = null;   // paused = 小部件上「对当前屏幕关闭翻译」：识别和浮层都停了，工具还开着
@@ -164,7 +166,66 @@ function onFrame(changed, moved) {
 }
 
 
-// 鼠标下那块文字优先：OCR 横条插队 + 翻译队列插队。浮层点击穿透，只能用 screen 光标。
+
+// 鼠标下那块：OCR/翻译插队 + 浮层对准反馈（高亮 / 正在识别 / 原文再译文）。
+function cursorNeedsOcr(px, py, hit, hitKey) {
+  if (hit && hitKey && stale.has(hitKey)) return true;   // 块在等重认
+  if (hit) return false;
+  if (!workerInfo) return false;
+  const { tile, cols } = workerInfo;
+  if (tile) {
+    const row = Math.floor(py / tile);
+    if (dirtyRows.has(row)) return true;
+  }
+  if (ocrQueue.some(r => rangeCoversY(r, py))) return true;
+  if (ocrBusy) {
+    for (const req of reqRanges.values()) {
+      if (rangeCoversY(req, py)) return true;
+    }
+  }
+  // 刚开启、还没有任何行时，整屏都算待识别
+  if (!lines.length) return true;
+  return false;
+}
+
+function sendFocus(view) {
+  if (!overlay || !overlayReady || !workerInfo) return;
+  const sf = workerInfo.sf || 1;
+  if (!view || view.mode === 'none') {
+    overlay.webContents.send('st-focus', { mode: 'none' });
+    return;
+  }
+  if (view.mode === 'scanning') {
+    overlay.webContents.send('st-focus', {
+      mode: 'scanning',
+      tipX: view.cursor.x / sf,
+      tipY: view.cursor.y / sf,
+      highlightToken: view.highlightToken,
+    });
+    return;
+  }
+  const r = view.rect;
+  if (!r) {
+    overlay.webContents.send('st-focus', { mode: 'none' });
+    return;
+  }
+  overlay.webContents.send('st-focus', {
+    mode: 'block',
+    k: view.blockKey,
+    reveal: view.reveal,
+    highlightToken: view.highlightToken,
+    contentToken: view.contentToken,
+    text: view.text,
+    zh: view.zh,
+    x: r.x / sf, y: r.y / sf, w: r.w / sf, h: r.h / sf,
+    lh: (view.lh || 16) / sf,
+    pitch: (view.pitch || (view.lh || 16) * 1.3) / sf,
+    mid0: (view.mid0 != null ? view.mid0 : r.y + r.h / 2) / sf,
+    n: view.n || 1,
+    bg: view.bg, fg: view.fg,
+  });
+}
+
 function applyCursorPriority() {
   if (!on || paused || !workerInfo || !translator) return;
   const d = screen.getPrimaryDisplay();
@@ -175,13 +236,27 @@ function applyCursorPriority() {
     ocrQueue = prioritizeQueue(ocrQueue, r => rangeCoversY(r, py));
   }
 
-  // 段落块尚未合成时，仍可按 OCR 行 y 优先横条；有 blocks 再优先翻译
-  if (!blocks.length) return;
-  const pad = 16;
-  const hit = findBlockAt(blocks, px, py, pad);
-  if (!hit) return;
-  if (translator.peek(hit.text) !== undefined) return; // 已译 / 缓存：直接显示，不重翻
-  translator.translate(hit.text, { priority: true }).then(render, () => {});
+  const hit = blocks.length ? findBlockAt(blocks, px, py, 16) : null;
+  const hitKey = hit ? key(hit) : null;
+  const zh = hit ? translator.peek(hit.text) : undefined;
+  const needsOcr = cursorNeedsOcr(px, py, hit, hitKey);
+  // stale 中的块当作尚未可用：走「正在识别」，高亮等重认完成后再落到段落框
+  const usable = hit && hitKey && !stale.has(hitKey) ? hit : null;
+  const now = Date.now();
+  const result = stepFocus(focus, {
+    now, px, py,
+    hit: usable,
+    blockKey: usable ? hitKey : null,
+    hasZh: zh !== undefined,
+    zh: zh === undefined ? null : zh,
+    needsOcr: needsOcr || (!!hit && !!hitKey && stale.has(hitKey)),
+  });
+
+  if (result.enqueueTranslate && usable && zh === undefined) {
+    translator.translate(usable.text, { priority: true }).then(() => { applyCursorPriority(); render(); }, () => {});
+  }
+
+  sendFocus(result.view);
 }
 
 function tick() {
@@ -336,6 +411,7 @@ function resetState() {
   lines = []; blocks = []; stale.clear(); dirtyRows.clear();
   lastFrameAt = 0; firstDirtyAt = 0; ocrQueue = []; ocrBusy = false; reqRanges.clear();
   workerInfo = null;
+  resetFocusTracker(focus);
 }
 
 function onDisplayChange() {
