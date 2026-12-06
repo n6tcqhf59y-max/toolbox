@@ -75,8 +75,10 @@ class Translator {
 
   peek(text) { return this.cache.get(text); }
 
-  // 返回 Promise<string>；同一文本并发请求只翻一次
-  translate(text) {
+  // 返回 Promise<string>；同一文本并发请求只翻一次。
+  // opts.priority：插到队头（屏幕翻译鼠标下那块）；其他入口不传，行为与原来一致。
+  translate(text, opts) {
+    const priority = !!(opts && opts.priority);
     const hit = this.cache.get(text);
     if (hit !== undefined) {
       // Map 按插入序淘汰，命中就挪到末尾 = 简易 LRU
@@ -85,11 +87,21 @@ class Translator {
     }
     return new Promise((resolve, reject) => {
       const waiters = this.pending.get(text);
-      if (waiters) { waiters.push({ resolve, reject }); return; }
+      if (waiters) {
+        waiters.push({ resolve, reject });
+        if (priority) this.prioritize(text);
+        return;
+      }
       this.pending.set(text, [{ resolve, reject }]);
-      this.queue.push(text);
+      if (priority) this.queue.unshift(text); else this.queue.push(text);
       this.scheduleFlush(40);
     });
+  }
+
+  // 把已在队列里的文本挪到队头；不在队列则无操作（已在飞/已缓存由调用方处理）
+  prioritize(text) {
+    const i = this.queue.indexOf(text);
+    if (i > 0) { this.queue.splice(i, 1); this.queue.unshift(text); }
   }
 
   // 屏幕内容换了，还没轮到的旧文本就不必翻了
