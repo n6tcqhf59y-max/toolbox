@@ -97,6 +97,7 @@ async function run() {
     const ok = stepFocus(t, snap({ hit, blockKey: 'k4', hasZh: true, zh: '你好', now: 1200 }));
     assert.strictEqual(ok.view.tip, TIP.SUCCESS);
     assert.strictEqual(ok.view.tipText, '翻译成功');
+    assert.strictEqual(ok.view.display, DISPLAY.SOURCE); // 仍悬停：藏中文、看原文
     assert.ok(!t.settled.has('k4')); // 还没移开
     // 移开
     stepFocus(t, snap({ now: 1300, px: 0, py: 0 }));
@@ -138,6 +139,33 @@ async function run() {
     assert.ok(t.highlightToken > tok);
     assert.strictEqual(r.view.blockKey, 'B');
     assert.strictEqual(r.view.tip, TIP.TRANSLATING);
+  });
+
+  await test('首次翻译成功仍悬停：display=source 藏中文；移开 leaveCurrent 后 settled，再进入无提示', () => {
+    const t = createFocusTracker();
+    const hit = block();
+    stepFocus(t, snap({ hit, blockKey: 'hold' }));
+    const ok = stepFocus(t, snap({ hit, blockKey: 'hold', hasZh: true, zh: '完成', now: 1100 }));
+    assert.strictEqual(ok.view.tip, TIP.SUCCESS);
+    assert.strictEqual(ok.view.display, DISPLAY.SOURCE);
+    assert.strictEqual(ok.view.text, 'Hello world');
+    assert.ok(!t.settled.has('hold'));
+    // 同一悬停重复 tick 保持该态，不取消 SOURCE、不重开高亮
+    const tok = t.highlightToken;
+    const stay = stepFocus(t, snap({ hit, blockKey: 'hold', hasZh: true, zh: '完成', now: 1180 }));
+    assert.strictEqual(stay.view.tip, TIP.SUCCESS);
+    assert.strictEqual(stay.view.display, DISPLAY.SOURCE);
+    assert.strictEqual(stay.restartHighlight, false);
+    assert.strictEqual(t.highlightToken, tok);
+    // 移开：记下 settled，display 清空，之后才该露出中文
+    const left = stepFocus(t, snap({ now: 1300, px: 0, py: 0 }));
+    assert.ok(t.settled.has('hold'));
+    assert.strictEqual(left.view.mode, MODE.NONE);
+    assert.strictEqual(left.view.display, DISPLAY.NONE);
+    assert.strictEqual(left.view.tip, TIP.NONE);
+    const back = stepFocus(t, snap({ hit, blockKey: 'hold', hasZh: true, zh: '完成', now: 1400 }));
+    assert.strictEqual(back.view.tip, TIP.NONE);
+    assert.strictEqual(back.view.display, DISPLAY.SOURCE);
   });
 
   await test('tipLabel 覆盖四种文案', () => {

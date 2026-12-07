@@ -178,6 +178,8 @@ function advanceBlock(t, snap, key, out) {
     t.zh = snap.zh;
     t.tip = TIP.SUCCESS;
     t.error = null;
+    // 仍悬停、尚未 settled：藏普通译文层，继续看原文 +「翻译成功」；移开后再露出中文
+    t.display = DISPLAY.SOURCE;
     return;
   }
   t.tip = TIP.TRANSLATING;
