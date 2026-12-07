@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
 <style>
   html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
   #root { position: fixed; inset: 0; transition: opacity .08s linear; }
@@ -83,6 +83,7 @@
 </style>
 </head>
 <body>
+<script src="focus-pop.js"></script>
 <div id="root">
   <div id="focus-layer">
     <div class="focus-ring" id="focus-ring"></div>
@@ -97,7 +98,6 @@
   const sourceEl = document.getElementById('focus-source');
   const tip = document.getElementById('status-tip');
   let hideKey = null;
-  let lastHighlightToken = -1;
 
   const hex = s => '#' + (s || '000000').padStart(6, '0');
   const lum = s => { const n = parseInt(s || '0', 16); return (0.2126 * (n >> 16 & 255) + 0.7152 * (n >> 8 & 255) + 0.0722 * (n & 255)) / 255; };
@@ -199,35 +199,21 @@
     tip.className = 'status-tip on' + (kind ? ' ' + kind : '');
   }
 
-  function clearPop() {
-    for (const el of els.values()) el.classList.remove('pop', 'pop-run');
-    sourceEl.classList.remove('pop', 'pop-run');
-  }
-
-  function runPop(el, restart) {
-    if (!el) return;
-    el.classList.add('pop');
-    if (restart) {
-      el.classList.remove('pop-run');
-      void el.offsetWidth;
-      el.classList.add('pop-run');
-    } else if (!el.classList.contains('pop-run')) {
-      el.classList.add('pop-run');
-    }
-  }
+  const popState = FocusPop.createFocusPopState();
+  const allPopEls = () => [...els.values(), sourceEl];
 
   window.st.onFocus(f => {
     if (!f || f.mode === 'none') {
       ring.className = 'focus-ring';
       sourceEl.className = 'focus-source';
       tip.className = 'status-tip';
-      clearPop();
+      FocusPop.applyFocusPop(popState, { mode: 'none', allEls: allPopEls() });
       setHiddenForFocus(null);
       return;
     }
 
     if (f.mode === 'scanning') {
-      clearPop();
+      FocusPop.applyFocusPop(popState, { mode: 'scanning', allEls: allPopEls() });
       setHiddenForFocus(null);
       sourceEl.className = 'focus-source';
       ring.className = 'focus-ring';
@@ -243,26 +229,29 @@
     ring.style.height = (f.h + pad * 2) + 'px';
     ring.className = 'focus-ring on';
 
-    const restart = f.highlightToken !== lastHighlightToken;
-    if (restart) lastHighlightToken = f.highlightToken;
-
     placeTip(f);
 
-    clearPop();
+    let target = null;
     if (f.display === 'source' && f.text) {
       setHiddenForFocus(f.k || null);
       const b = { x: f.x, y: f.y, w: f.w, h: f.h, lh: f.lh, pitch: f.pitch, mid0: f.mid0, n: f.n, bg: f.bg, fg: f.fg };
       sourceEl.textContent = f.text;
       paint(sourceEl, b);
       layout(sourceEl, b);
-      sourceEl.className = 'focus-source on';
-      runPop(sourceEl, restart);
+      // 用 classList，避免 className 赋值把 pop / pop-run 抹掉导致每 tick 重开
+      sourceEl.classList.add('on');
+      target = sourceEl;
     } else {
-      sourceEl.className = 'focus-source';
+      sourceEl.classList.remove('on');
       setHiddenForFocus(null);
-      const el = f.k ? els.get(f.k) : null;
-      if (el) runPop(el, restart);
+      target = f.k ? els.get(f.k) : null;
     }
+    FocusPop.applyFocusPop(popState, {
+      mode: 'block',
+      token: f.highlightToken,
+      target,
+      allEls: allPopEls(),
+    });
   });
 
   window.st.onHold(h => root.classList.toggle('hold', h));
