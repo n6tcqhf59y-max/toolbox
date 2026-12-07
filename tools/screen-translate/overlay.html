@@ -231,8 +231,8 @@
 
     placeTip(f);
 
-    // 已译悬停看原文，或首次翻译成功但仍未移开：都要藏中文译文层
-    if ((f.display === 'source' || f.tip === 'success') && f.text) {
+    // 仅已译悬停看原文时藏中文；翻译成功则立刻露出中文
+    if (f.display === 'source' && f.text) {
       setHiddenForFocus(f.k || null);
       const b = { x: f.x, y: f.y, w: f.w, h: f.h, lh: f.lh, pitch: f.pitch, mid0: f.mid0, n: f.n, bg: f.bg, fg: f.fg };
       sourceEl.textContent = f.text;

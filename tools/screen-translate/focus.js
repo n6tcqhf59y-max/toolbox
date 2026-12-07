@@ -1,9 +1,9 @@
 // Alt+E 鼠标对准反馈：纯状态机，无 Electron 依赖。
 //
-// - 已译好的块（含缓存 / 本会话已成功并移开过）：悬停立刻显示原文，移开回译文；无状态提示。
-// - 未译好的块：跑马灯 + 提示（正在识别 / 翻译中 / 翻译成功 / 翻译失败）；成功后移开记入 settled，
-//   之后再滑入按「已译」处理。
-// - highlightToken 只在对准目标变化时 +1，避免 80ms tick 重开跑马灯。
+// - 已译好的块（settled / 进入时已有有效译文）：悬停立刻原文，移开回译文；无状态提示。
+// - 未译好的块：提示（正在识别 / 翻译中 / 翻译成功 / 翻译失败）在光标停在这块上时保持；
+//   译出有效中文后立刻显示中文（不再藏译文）；失败则提示翻译失败，离开后不盖中文。
+// - highlightToken 只在对准目标变化时 +1。
 
 const MODE = { NONE: 'none', SCANNING: 'scanning', BLOCK: 'block' };
 const TIP = {
@@ -23,6 +23,14 @@ function tipLabel(tip, err) {
   return '';
 }
 
+function rectsNear(a, b, pad) {
+  if (!a || !b) return false;
+  const p = pad == null ? 24 : pad;
+  const ax2 = a.x + a.w, ay2 = a.y + a.h;
+  const bx2 = b.x + b.w, by2 = b.y + b.h;
+  return !(ax2 < b.x - p || bx2 < a.x - p || ay2 < b.y - p || by2 < a.y - p);
+}
+
 function createFocusTracker() {
   return {
     mode: MODE.NONE,
@@ -35,7 +43,7 @@ function createFocusTracker() {
     text: null,
     zh: null,
     error: null,
-    settled: new Set(), // 已成功译过（含移开后、或进入时已有缓存）
+    settled: new Set(),
   };
 }
 
@@ -60,7 +68,6 @@ function rectOf(hit) {
 }
 
 function leaveCurrent(t) {
-  // 悬停期间已成功：移开后记入 settled，之后只切原文/译文
   if (t.mode === MODE.BLOCK && t.blockKey && t.tip === TIP.SUCCESS) {
     t.settled.add(t.blockKey);
   }
@@ -73,21 +80,39 @@ function leaveCurrent(t) {
   t.error = null;
 }
 
+function isSameTarget(t, snap) {
+  if (t.mode !== MODE.BLOCK || !t.blockKey || !snap.blockKey) return false;
+  if (t.blockKey === snap.blockKey) return true;
+  // OCR 框微抖导致 key(x|y) 变了：同文案且矩形仍挨着 → 视为同一块，避免 tip 被清掉
+  if (t.text && snap.hit && t.text === snap.hit.text && rectsNear(t.rect, rectOf(snap.hit))) return true;
+  return false;
+}
+
 /**
  * snap:
- *  now, px, py,
- *  hit, blockKey,
+ *  now, px, py, hit, blockKey,
  *  hasZh, zh,
  *  needsOcr,
- *  translateError: string|null  // 该文本最近一次真实失败信息
+ *  translateError,
+ *  sameAsSource,   // 译文与原文相同（标识符等）→ 失败
+ *  untranslatable, // shouldTranslate 为 false 的词 → 失败
  */
 function stepFocus(t, snap) {
   const out = { restartHighlight: false, enqueueTranslate: false };
   t.cursor = { x: snap.px, y: snap.py };
 
-  // —— 无可用块 ——
   if (!snap.hit || !snap.blockKey) {
     const wasBlock = t.mode === MODE.BLOCK;
+    // 粘滞：短时丢命中但不需要 OCR 时，若光标仍在旧框附近则保持
+    if (wasBlock && t.rect && !snap.needsOcr) {
+      const d = Math.hypot(
+        Math.max(t.rect.x - snap.px, 0, snap.px - (t.rect.x + t.rect.w)),
+        Math.max(t.rect.y - snap.py, 0, snap.py - (t.rect.y + t.rect.h)),
+      );
+      if (d <= 20) {
+        return { ...out, view: focusView(t) };
+      }
+    }
     if (wasBlock) leaveCurrent(t);
 
     if (snap.needsOcr) {
@@ -106,12 +131,13 @@ function stepFocus(t, snap) {
     return { ...out, view: focusView(t) };
   }
 
-  // —— 命中段落 ——
   const key = snap.blockKey;
-  const same = t.mode === MODE.BLOCK && t.blockKey === key;
+  const same = isSameTarget(t, snap);
   t.rect = rectOf(snap.hit);
   t.text = snap.hit.text;
   if (snap.hasZh) t.zh = snap.zh;
+  // 统一成当前 key（OCR 微抖后）
+  if (same && t.blockKey !== key) t.blockKey = key;
 
   if (!same) {
     if (t.mode === MODE.BLOCK) leaveCurrent(t);
@@ -123,15 +149,20 @@ function stepFocus(t, snap) {
     return { ...out, view: focusView(t, snap.hit) };
   }
 
-  // 同一块：推进提示，不 bump highlightToken
   advanceBlock(t, snap, key, out);
   return { ...out, view: focusView(t, snap.hit) };
 }
 
 function enterBlock(t, snap, key, out) {
   t.error = null;
-  // 已有译文（缓存或别处已译完）→ 已译路径：只切原文，无提示
-  if (snap.hasZh || t.settled.has(key)) {
+  if (snap.untranslatable || snap.sameAsSource) {
+    t.tip = TIP.FAILED;
+    t.display = DISPLAY.NONE;
+    t.error = snap.translateError || '无法翻译该标识符';
+    return;
+  }
+  // 已有有效译文 → 已译路径
+  if ((snap.hasZh && !snap.sameAsSource) || t.settled.has(key)) {
     t.settled.add(key);
     t.tip = TIP.NONE;
     t.display = DISPLAY.SOURCE;
@@ -153,7 +184,14 @@ function enterBlock(t, snap, key, out) {
 }
 
 function advanceBlock(t, snap, key, out) {
-  // 已译路径
+  if (snap.untranslatable || snap.sameAsSource) {
+    t.tip = TIP.FAILED;
+    t.display = DISPLAY.NONE;
+    t.error = snap.translateError || t.error || '无法翻译该标识符';
+    return;
+  }
+
+  // 已译路径（settled 或悬停看原文中）
   if (t.settled.has(key) || (snap.hasZh && t.tip === TIP.NONE && t.display === DISPLAY.SOURCE)) {
     t.settled.add(key);
     t.tip = TIP.NONE;
@@ -162,15 +200,16 @@ function advanceBlock(t, snap, key, out) {
     return;
   }
 
-  // 未译管线
-  t.display = DISPLAY.NONE;
+  // 未译管线：提示必须保持，直到状态推进
   if (snap.needsOcr) {
     t.tip = TIP.OCR;
+    t.display = DISPLAY.NONE;
     t.error = null;
     return;
   }
   if (snap.translateError) {
     t.tip = TIP.FAILED;
+    t.display = DISPLAY.NONE;
     t.error = snap.translateError;
     return;
   }
@@ -178,11 +217,13 @@ function advanceBlock(t, snap, key, out) {
     t.zh = snap.zh;
     t.tip = TIP.SUCCESS;
     t.error = null;
-    // 仍悬停、尚未 settled：藏普通译文层，继续看原文 +「翻译成功」；移开后再露出中文
-    t.display = DISPLAY.SOURCE;
+    // 立刻露出中文（普通译文层），不再藏
+    t.display = DISPLAY.NONE;
     return;
   }
+  // 仍在翻：保持「翻译中」，不要清掉
   t.tip = TIP.TRANSLATING;
+  t.display = DISPLAY.NONE;
   t.error = null;
   out.enqueueTranslate = true;
 }
@@ -214,6 +255,7 @@ module.exports = {
   TIP,
   DISPLAY,
   tipLabel,
+  rectsNear,
   createFocusTracker,
   resetFocusTracker,
   stepFocus,
