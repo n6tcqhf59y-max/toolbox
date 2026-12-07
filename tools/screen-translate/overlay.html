@@ -22,38 +22,29 @@
 
   #focus-layer { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
 
-  /* 静态细描边 + Siri 风格沿边流动的彩色跑马灯（克制） */
+  /* 很淡的圈选线；主体是文字「长按弹出」 */
   .focus-ring {
     position: absolute; box-sizing: border-box; display: none;
     border-radius: 8px;
-    border: 1px solid rgba(160, 200, 255, 0.35);
+    border: 1px solid rgba(160, 200, 255, 0.22);
   }
   .focus-ring.on { display: block; }
-  .focus-ring .marquee {
-    position: absolute; inset: -1px; border-radius: 8px; padding: 2px;
-    background: conic-gradient(from var(--a, 0deg),
-      rgba(91, 140, 255, 0.05) 0deg,
-      rgba(91, 140, 255, 0.95) 40deg,
-      rgba(167, 139, 250, 0.95) 90deg,
-      rgba(244, 114, 182, 0.9) 140deg,
-      rgba(34, 211, 238, 0.95) 200deg,
-      rgba(91, 140, 255, 0.05) 260deg,
-      rgba(91, 140, 255, 0.05) 360deg);
-    -webkit-mask:
-      linear-gradient(#fff 0 0) content-box,
-      linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    opacity: 0.85;
+
+  /* iPhone 长按主屏图标：短暂放大、略抬起、带阴影 */
+  .b.pop, .focus-source.pop {
+    transform-origin: center center;
+    will-change: transform;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.20);
+    z-index: 10000;
   }
-  .focus-ring.spin .marquee { animation: marqueeSpin 1.8s linear infinite; }
-  @property --a {
-    syntax: '<angle>';
-    inherits: false;
-    initial-value: 0deg;
+  .b.pop-run, .focus-source.pop-run {
+    animation: iconPop 0.45s cubic-bezier(0.34, 1.45, 0.64, 1) forwards;
   }
-  @keyframes marqueeSpin {
-    to { --a: 360deg; }
+  @keyframes iconPop {
+    0%   { transform: scale(1) translateY(0); }
+    40%  { transform: scale(1.14) translateY(-4px); }
+    70%  { transform: scale(1.06) translateY(-1px); }
+    100% { transform: scale(1.08) translateY(-2px); }
   }
 
   .focus-source {
@@ -94,7 +85,7 @@
 <body>
 <div id="root">
   <div id="focus-layer">
-    <div class="focus-ring" id="focus-ring"><div class="marquee"></div></div>
+    <div class="focus-ring" id="focus-ring"></div>
     <div class="focus-source" id="focus-source"></div>
     <div class="status-tip" id="status-tip"></div>
   </div>
@@ -208,16 +199,35 @@
     tip.className = 'status-tip on' + (kind ? ' ' + kind : '');
   }
 
+  function clearPop() {
+    for (const el of els.values()) el.classList.remove('pop', 'pop-run');
+    sourceEl.classList.remove('pop', 'pop-run');
+  }
+
+  function runPop(el, restart) {
+    if (!el) return;
+    el.classList.add('pop');
+    if (restart) {
+      el.classList.remove('pop-run');
+      void el.offsetWidth;
+      el.classList.add('pop-run');
+    } else if (!el.classList.contains('pop-run')) {
+      el.classList.add('pop-run');
+    }
+  }
+
   window.st.onFocus(f => {
     if (!f || f.mode === 'none') {
       ring.className = 'focus-ring';
       sourceEl.className = 'focus-source';
       tip.className = 'status-tip';
+      clearPop();
       setHiddenForFocus(null);
       return;
     }
 
     if (f.mode === 'scanning') {
+      clearPop();
       setHiddenForFocus(null);
       sourceEl.className = 'focus-source';
       ring.className = 'focus-ring';
@@ -231,16 +241,14 @@
     ring.style.top = (f.y - pad) + 'px';
     ring.style.width = (f.w + pad * 2) + 'px';
     ring.style.height = (f.h + pad * 2) + 'px';
-    if (f.highlightToken !== lastHighlightToken) {
-      ring.className = 'focus-ring';
-      void ring.offsetWidth; // 仅对准目标变化时重开旋转
-      lastHighlightToken = f.highlightToken;
-    }
-    ring.className = 'focus-ring on spin';
+    ring.className = 'focus-ring on';
+
+    const restart = f.highlightToken !== lastHighlightToken;
+    if (restart) lastHighlightToken = f.highlightToken;
 
     placeTip(f);
 
-    // 仅已译悬停看原文时藏中文；翻译成功则立刻露出中文
+    clearPop();
     if (f.display === 'source' && f.text) {
       setHiddenForFocus(f.k || null);
       const b = { x: f.x, y: f.y, w: f.w, h: f.h, lh: f.lh, pitch: f.pitch, mid0: f.mid0, n: f.n, bg: f.bg, fg: f.fg };
@@ -248,9 +256,12 @@
       paint(sourceEl, b);
       layout(sourceEl, b);
       sourceEl.className = 'focus-source on';
+      runPop(sourceEl, restart);
     } else {
       sourceEl.className = 'focus-source';
       setHiddenForFocus(null);
+      const el = f.k ? els.get(f.k) : null;
+      if (el) runPop(el, restart);
     }
   });
 

@@ -18,4 +18,10 @@ function fontSizeFor(em) {
   return displayFontSize(em);
 }
 
-module.exports = { isOneLine, whiteSpaceFor, stackZIndex, fontSizeFor };
+
+/** highlightToken 变化才重开弹出动画，避免 80ms tick 反复弹 */
+function shouldRestartPop(prevToken, nextToken) {
+  return prevToken !== nextToken;
+}
+
+module.exports = { isOneLine, whiteSpaceFor, stackZIndex, fontSizeFor, shouldRestartPop };
