@@ -15,7 +15,7 @@
 //
 // 断句：实时字幕给的是"滚动的全文"。记住已经显示完的部分（committed），只看它后面新说的这段：
 //   · 遇到句末标点 → 前面那句结束
-//   · 停顿 PAUSE_MS 没有新字 → 这句结束（英文没标点时主要靠这个）
+//   · 停顿 PAUSE_MS 没有新字 → 这句结束并切断（英文没标点时主要靠这个；停顿后再说算新的一句）
 //   · 太长（中文 > MAX_CJK 字 / 英文 > MAX_WORDS 词）→ 在逗号/空格处切开
 //   · 中文后面接了一长串英文（≥ SWITCH_WORDS 词）→ 在切换处切开
 // 正在说的这句边说边翻（每路翻译在飞时只记最新的，回来再翻最新的）；一句结束后保持显示，直到下一句开口。
@@ -35,7 +35,6 @@ const HOLD_MS = 1500         // 一句说完后至少显示这么久，下一句
 const HOLD_AFTER_TR_MS = 1200 // 整句译文到了之后至少再显示这么久
 const MAX_CJK = 38           // 一句最多这么多个汉字
 const MAX_WORDS = 14         // 一句最多这么多个英文词（中文模式下英文不带标点，主要靠它和停顿断句）
-const REOPEN_MS = 2500       // 停顿结束的句子，这么久之内又接着说（中间没标点）就算同一句接上
 const SWITCH_WORDS = 5       // 中文后面接了这么多个英文词，算换了一句
 
 let ctx = null
@@ -55,7 +54,6 @@ let pauseTimer = null
 let holdUntil = 0
 let holdTimer = null
 let pending = null           // 排队等上一句挂够时间的下一句 { text, done }
-let paused = null            // 因停顿结束、还没切断的句子 { text: 当时的全文, at }
 // 每路翻译"正在说"的请求：最多 2 个在飞、错开 350ms
 const lanes = { zh: { wanted: '', inflight: 0, last: 0, timer: null }, en: { wanted: '', inflight: 0, last: 0, timer: null } }
 let silenceTimer = null
@@ -167,13 +165,9 @@ function firstCut(seg) {
 
 // 一句说完后至少挂 HOLD_MS；整句译文晚到的话从译文出现起再挂 HOLD_AFTER_TR_MS。
 // 这期间下一句先排队（只记最新的），到点再换上 —— 不然连续说话时上一句一闪就没了。
-function showSentence(text, done, byPause = false) {
+function showSentence(text, done) {
   const c = state && state.cur
-  if (c && c.byPause && !done && text.startsWith(c.src)) {
-    // 停顿后接着说的还是这句：重新打开（同一个 id、不排队）
-    state.cur = { ...c, done: false, byPause: false }
-    holdUntil = 0
-  } else if (c && c.done && c.src !== text && Date.now() < holdUntil) {
+  if (c && c.done && c.src !== text && Date.now() < holdUntil) {
     pending = { text, done }
     clearTimeout(holdTimer)
     holdTimer = setTimeout(() => { holdTimer = null; const p = pending; pending = null; if (p && on) showSentence(p.text, p.done) }, holdUntil - Date.now())
@@ -181,7 +175,6 @@ function showSentence(text, done, byPause = false) {
   }
   pending = null
   display(text, done)
-  if (byPause && state && state.cur) state.cur.byPause = true
   if (done) holdUntil = Math.max(holdUntil, Date.now() + HOLD_MS)
 }
 
@@ -220,11 +213,6 @@ function onText(raw) {
   if (!text || text === lastFull) return
   lastFull = text
   armSilence()
-  if (paused) {
-    // 停了太久才又开口 = 新的一句：把停顿那句正式切掉
-    if (Date.now() - paused.at > REOPEN_MS || !text.startsWith(paused.text.slice(0, Math.max(0, paused.text.length - 4)))) committed = paused.text
-    paused = null
-  }
   let seg = tailAfterCommitted(text).replace(/^[\s，,。.！!？?；;、]+/, '')
   // 先把已经说完的句子一句句提交掉，最后只显示最新那句
   let guard = 0, lastDone = null
@@ -245,9 +233,9 @@ function onText(raw) {
   if (seg) {
     showSentence(seg, false)
     clearTimeout(pauseTimer)
-    pauseTimer = setTimeout(() => {   // 停顿：先标成说完了（定稿翻译、开始计保留时间），但不切断——
-      // 实时字幕偶尔会顿一下再吐出这句的最后一个词，REOPEN_MS 内接着来的还算这句
-      if (lastFull === text) { paused = { text, at: Date.now() }; showSentence(seg, true, true) }
+    pauseTimer = setTimeout(() => {   // 停顿：标成说完、写入 committed 切断；之后再说的是新的一句
+      // LiveCaptions 出英文时偶尔会顿约 1 秒再吐出最后一个词，硬切可能把一句拆成两句——按产品要求接受
+      if (lastFull === text) { committed = text; showSentence(seg, true) }
     }, PAUSE_MS)
   } else if (lastDone) showSentence(lastDone, true)
 }
@@ -343,7 +331,7 @@ function start() {
   state = { note: '正在启动实时辅助字幕…' }
   for (const L of Object.values(lanes)) { clearTimeout(L.timer); Object.assign(L, { wanted: '', inflight: 0, last: 0, timer: null }) }
   lang = ''
-  committed = ''; lastFull = ''; holdUntil = 0; pending = null; paused = null
+  committed = ''; lastFull = ''; holdUntil = 0; pending = null
   createOverlay()
   startWorker()
   ctx.setStatus('正在启动识别…')
@@ -365,6 +353,32 @@ function stop() {
   if (toEn) toEn.flushCacheNow()
   ctx.setStatus('')
   log('stopped')
+}
+
+function resetForTest() {
+  on = true
+  clearTimeout(silenceTimer); silenceTimer = null
+  clearTimeout(pauseTimer); pauseTimer = null
+  clearTimeout(holdTimer); holdTimer = null
+  for (const L of Object.values(lanes)) {
+    clearTimeout(L.timer); L.timer = null; L.wanted = ''; L.inflight = 0; L.last = 0
+  }
+  state = null
+  committed = ''
+  lastFull = ''
+  sentId = 0
+  holdUntil = 0
+  pending = null
+  overlay = null
+  overlayReady = false
+  lang = ''
+  const stub = {
+    peek(t) { return t },
+    async translate(t) { return t },
+    flushCacheNow() {},
+  }
+  toZh = stub
+  toEn = stub
 }
 
 module.exports = {
@@ -394,4 +408,7 @@ module.exports = {
   isOn() { return on },
   dispose() { stop() },
   _onText: onText,   // 测试用：直接喂一段"识别结果"
+  _resetForTest: resetForTest,
+  _getState: () => state,
+  _getPending: () => pending,
 }
