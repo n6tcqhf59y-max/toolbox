@@ -100,6 +100,8 @@ function render() {
       if (zh === b.text) continue;                 // 没翻出东西（专有名词原样返回）就别盖
       out.push({ k: key(b), zh, x: b.x / sf, y: b.y / sf, w: b.w / sf, h: b.h / sf, lh: b.lh / sf, pitch: b.pitch / sf, mid0: b.mid0 / sf, n: b.n, bg: b.bg, fg: b.fg });
     }
+    // 更靠后的块盖住前面的（译文超出原框时）
+    out.forEach((b, i) => { b.z = i + 1; });
     overlay.webContents.send('st-blocks', out);
     updateStatus();
   }, 30);

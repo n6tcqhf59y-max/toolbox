@@ -10,9 +10,13 @@
   .b {
     position: absolute; box-sizing: border-box;
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
-    white-space: normal; word-break: break-word; overflow: hidden;
+    white-space: normal; word-break: break-word; overflow: visible;
     border-radius: 2px;
     animation: in .12s ease-out;
+  }
+  .b.one-line {
+    white-space: nowrap;
+    word-break: normal;
   }
   @keyframes in { from { opacity: 0; } to { opacity: 1; } }
 
@@ -113,27 +117,31 @@
     const mid0 = b.mid0 != null ? b.mid0 : b.y + b.h / 2;
     const px = Math.max(2, em * 0.12), py = Math.max(1, em * 0.18);
     el.style.left = (b.x - px) + 'px';
-    el.style.width = (b.w + px * 2) + 'px';
     el.style.padding = '0 ' + px + 'px';
     el.style.height = 'auto';
-    // 贴近原文，不用 10px 地板（小字 8 会被抬到 10+）
-    const minFs = Math.max(1, em * 0.75);
-    let fs = Math.min(48, Math.max(minFs, em * 0.95)), lh = 0, lines = 0;
-    const measure = () => {
-      lh = Math.max(pitch, fs * 1.12);
-      el.style.fontSize = fs + 'px';
-      el.style.lineHeight = lh + 'px';
-      el.style.paddingTop = '0px';
-      lines = Math.max(1, Math.round(el.scrollHeight / lh));
-    };
-    measure();
-    while (lines > n && fs > minFs) { fs = Math.max(minFs, fs - 0.5); measure(); }
+    // 单行不折行、不缩字去迁就原框；多行也不再为塞进行数而缩小字号
+    const one = n <= 1;
+    el.classList.toggle('one-line', one);
+    if (one) {
+      el.style.width = 'auto';
+      el.style.minWidth = (b.w + px * 2) + 'px';
+    } else {
+      el.style.width = (b.w + px * 2) + 'px';
+      el.style.minWidth = '';
+    }
+    const fs = Math.min(48, Math.max(1, em * 0.95));
+    const lh = Math.max(pitch, fs * 1.12);
+    el.style.fontSize = fs + 'px';
+    el.style.lineHeight = lh + 'px';
+    el.style.paddingTop = '0px';
+    const lines = one ? 1 : Math.max(n, Math.round(el.scrollHeight / lh) || n);
     const textTop = mid0 - lh / 2;
     const top = Math.min(textTop, b.y - py);
     const bottom = Math.max(textTop + lines * lh, b.y + b.h + py);
     el.style.top = top + 'px';
     el.style.paddingTop = (textTop - top) + 'px';
     el.style.height = (bottom - top) + 'px';
+    if (b.z != null) el.style.zIndex = String(b.z);
   }
 
   function paint(el, b) {
@@ -163,6 +171,7 @@
       if (el) { if (b.k !== hideKey) el.style.visibility = ''; delete el.dataset.gone; }
       if (el && el.dataset.zh === b.zh) {
         if (el.dataset.c !== b.bg + b.fg) { el.dataset.c = b.bg + b.fg; paint(el, b); }
+        if (b.z != null) el.style.zIndex = String(b.z);
         if (b.k === hideKey) el.style.visibility = 'hidden';
         continue;
       }
