@@ -10,9 +10,9 @@ const path = require('path');
 const { spawn } = require('child_process');
 const readline = require('readline');
 const { BrowserWindow, screen } = require('electron');
-const { groupLines } = require('./layout');
+const { groupLines, shouldTranslate } = require('./layout');
 const { Translator } = require('./translator');
-const { cursorToPhysical, findBlockAt, prioritizeQueue, rangeCoversY } = require('./priority');
+const { cursorToPhysical, findBlockAt, prioritizeQueue, rangeCoversY, distToRect } = require('./priority');
 const { createFocusTracker, resetFocusTracker, stepFocus } = require('./focus');
 const { showNotice } = require('../_lib/notice');
 const { openPanel } = require('./panel');
@@ -100,6 +100,8 @@ function render() {
       if (zh === b.text) continue;                 // 没翻出东西（专有名词原样返回）就别盖
       out.push({ k: key(b), zh, x: b.x / sf, y: b.y / sf, w: b.w / sf, h: b.h / sf, lh: b.lh / sf, pitch: b.pitch / sf, mid0: b.mid0 / sf, n: b.n, bg: b.bg, fg: b.fg });
     }
+    // 更靠后的块盖住前面的（译文超出原框时）
+    out.forEach((b, i) => { b.z = i + 1; });
     overlay.webContents.send('st-blocks', out);
     updateStatus();
   }, 30);
@@ -230,6 +232,19 @@ function sendFocus(view) {
   });
 }
 
+function findSkippedLineAt(px, py, pad) {
+  const p = pad == null ? 16 : pad;
+  let best = null, bestD = Infinity;
+  for (const l of lines) {
+    if (!l || shouldTranslate(l.s)) continue;
+    const b = { x: l.x, y: l.y, w: l.w, h: l.h };
+    const inside = px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h;
+    const d = inside ? 0 : distToRect(px, py, b);
+    if (d <= p && d < bestD) { best = l; bestD = d; }
+  }
+  return best;
+}
+
 function applyCursorPriority() {
   if (!on || paused || !workerInfo || !translator) return;
   const d = screen.getPrimaryDisplay();
@@ -242,28 +257,63 @@ function applyCursorPriority() {
 
   const hit = blocks.length ? findBlockAt(blocks, px, py, 16) : null;
   const hitKey = hit ? key(hit) : null;
-  const zh = hit ? translator.peek(hit.text) : undefined;
   const needsOcr = cursorNeedsOcr(px, py, hit, hitKey) || (!!hit && !!hitKey && stale.has(hitKey));
-  const usable = hit && hitKey && !stale.has(hitKey) ? hit : null;
-  if (usable && zh !== undefined) focusErr.delete(usable.text); // 已有译文则清掉旧失败
-  const translateError = (usable && focusErr.has(usable.text)) ? focusErr.get(usable.text) : null;
+  let usable = hit && hitKey && !stale.has(hitKey) ? hit : null;
+  let blockKey = usable ? hitKey : null;
+  let untranslatable = false;
+  let sameAsSource = false;
+  let zh = usable ? translator.peek(usable.text) : undefined;
+  let translateError = null;
+
+  // shouldTranslate 跳过的标识符/网址：悬停也要提示翻译失败
+  if (!usable) {
+    const skipped = findSkippedLineAt(px, py, 16);
+    if (skipped) {
+      usable = {
+        text: skipped.s, x: skipped.x, y: skipped.y, w: skipped.w, h: skipped.h,
+        lh: skipped.h, pitch: skipped.h * 1.3, mid0: skipped.y + skipped.h / 2, n: 1,
+        bg: skipped.bg, fg: skipped.fg,
+      };
+      blockKey = 'skip|' + key(usable);
+      untranslatable = true;
+      translateError = '无法翻译该标识符';
+    }
+  }
+
+  if (usable && zh !== undefined) {
+    if (zh === usable.text) {
+      sameAsSource = true;
+      translateError = '无法翻译该标识符';
+      // 不把原文当译文盖上（render 本就会跳过），并记失败态
+    } else {
+      focusErr.delete(usable.text);
+    }
+  }
+  if (!translateError && usable && focusErr.has(usable.text)) translateError = focusErr.get(usable.text);
+
   const now = Date.now();
   const result = stepFocus(focus, {
     now, px, py,
     hit: usable,
-    blockKey: usable ? hitKey : null,
+    blockKey,
     hasZh: zh !== undefined,
     zh: zh === undefined ? null : zh,
-    needsOcr,
+    needsOcr: untranslatable ? false : needsOcr,
     translateError,
+    sameAsSource,
+    untranslatable,
   });
 
-  if (result.enqueueTranslate && usable && zh === undefined) {
+  if (result.enqueueTranslate && usable && zh === undefined && !untranslatable) {
     const txt = usable.text;
     translator.translate(txt, { priority: true }).then(
-      () => { focusErr.delete(txt); applyCursorPriority(); render(); },
+      (out) => {
+        if (out === txt) focusErr.set(txt, '无法翻译该标识符');
+        else focusErr.delete(txt);
+        applyCursorPriority();
+        render();
+      },
       (err) => {
-        // dropQueued 会 reject('dropped')，不是真实失败
         if (err && err.message === 'dropped') return;
         focusErr.set(txt, (err && err.message) ? err.message : '翻译失败');
         applyCursorPriority();

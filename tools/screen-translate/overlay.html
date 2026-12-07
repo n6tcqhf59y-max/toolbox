@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
 <style>
   html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
   #root { position: fixed; inset: 0; transition: opacity .08s linear; }
@@ -10,46 +10,41 @@
   .b {
     position: absolute; box-sizing: border-box;
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
-    white-space: normal; word-break: break-word; overflow: hidden;
+    white-space: normal; word-break: break-word; overflow: visible;
     border-radius: 2px;
     animation: in .12s ease-out;
+  }
+  .b.one-line {
+    white-space: nowrap;
+    word-break: normal;
   }
   @keyframes in { from { opacity: 0; } to { opacity: 1; } }
 
   #focus-layer { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
 
-  /* 静态细描边 + Siri 风格沿边流动的彩色跑马灯（克制） */
+  /* 很淡的圈选线；主体是文字「长按弹出」 */
   .focus-ring {
     position: absolute; box-sizing: border-box; display: none;
     border-radius: 8px;
-    border: 1px solid rgba(160, 200, 255, 0.35);
+    border: 1px solid rgba(160, 200, 255, 0.22);
   }
   .focus-ring.on { display: block; }
-  .focus-ring .marquee {
-    position: absolute; inset: -1px; border-radius: 8px; padding: 2px;
-    background: conic-gradient(from var(--a, 0deg),
-      rgba(91, 140, 255, 0.05) 0deg,
-      rgba(91, 140, 255, 0.95) 40deg,
-      rgba(167, 139, 250, 0.95) 90deg,
-      rgba(244, 114, 182, 0.9) 140deg,
-      rgba(34, 211, 238, 0.95) 200deg,
-      rgba(91, 140, 255, 0.05) 260deg,
-      rgba(91, 140, 255, 0.05) 360deg);
-    -webkit-mask:
-      linear-gradient(#fff 0 0) content-box,
-      linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    opacity: 0.85;
+
+  /* iPhone 长按主屏图标：短暂放大、略抬起、带阴影 */
+  .b.pop, .focus-source.pop {
+    transform-origin: center center;
+    will-change: transform;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.20);
+    z-index: 10000;
   }
-  .focus-ring.spin .marquee { animation: marqueeSpin 1.8s linear infinite; }
-  @property --a {
-    syntax: '<angle>';
-    inherits: false;
-    initial-value: 0deg;
+  .b.pop-run, .focus-source.pop-run {
+    animation: iconPop 0.45s cubic-bezier(0.34, 1.45, 0.64, 1) forwards;
   }
-  @keyframes marqueeSpin {
-    to { --a: 360deg; }
+  @keyframes iconPop {
+    0%   { transform: scale(1) translateY(0); }
+    40%  { transform: scale(1.14) translateY(-4px); }
+    70%  { transform: scale(1.06) translateY(-1px); }
+    100% { transform: scale(1.08) translateY(-2px); }
   }
 
   .focus-source {
@@ -88,9 +83,10 @@
 </style>
 </head>
 <body>
+<script src="focus-pop.js"></script>
 <div id="root">
   <div id="focus-layer">
-    <div class="focus-ring" id="focus-ring"><div class="marquee"></div></div>
+    <div class="focus-ring" id="focus-ring"></div>
     <div class="focus-source" id="focus-source"></div>
     <div class="status-tip" id="status-tip"></div>
   </div>
@@ -102,7 +98,6 @@
   const sourceEl = document.getElementById('focus-source');
   const tip = document.getElementById('status-tip');
   let hideKey = null;
-  let lastHighlightToken = -1;
 
   const hex = s => '#' + (s || '000000').padStart(6, '0');
   const lum = s => { const n = parseInt(s || '0', 16); return (0.2126 * (n >> 16 & 255) + 0.7152 * (n >> 8 & 255) + 0.0722 * (n & 255)) / 255; };
@@ -113,26 +108,31 @@
     const mid0 = b.mid0 != null ? b.mid0 : b.y + b.h / 2;
     const px = Math.max(2, em * 0.12), py = Math.max(1, em * 0.18);
     el.style.left = (b.x - px) + 'px';
-    el.style.width = (b.w + px * 2) + 'px';
     el.style.padding = '0 ' + px + 'px';
     el.style.height = 'auto';
-    const minFs = Math.max(10, em * 0.8);
-    let fs = Math.max(minFs, Math.min(48, em * 0.95)), lh = 0, lines = 0;
-    const measure = () => {
-      lh = Math.max(pitch, fs * 1.12);
-      el.style.fontSize = fs + 'px';
-      el.style.lineHeight = lh + 'px';
-      el.style.paddingTop = '0px';
-      lines = Math.max(1, Math.round(el.scrollHeight / lh));
-    };
-    measure();
-    while (lines > n && fs > minFs) { fs = Math.max(minFs, fs - 0.5); measure(); }
+    // 单行不折行、不缩字去迁就原框；多行也不再为塞进行数而缩小字号
+    const one = n <= 1;
+    el.classList.toggle('one-line', one);
+    if (one) {
+      el.style.width = 'auto';
+      el.style.minWidth = (b.w + px * 2) + 'px';
+    } else {
+      el.style.width = (b.w + px * 2) + 'px';
+      el.style.minWidth = '';
+    }
+    const fs = Math.min(48, Math.max(1, em * 0.95));
+    const lh = Math.max(pitch, fs * 1.12);
+    el.style.fontSize = fs + 'px';
+    el.style.lineHeight = lh + 'px';
+    el.style.paddingTop = '0px';
+    const lines = one ? 1 : Math.max(n, Math.round(el.scrollHeight / lh) || n);
     const textTop = mid0 - lh / 2;
     const top = Math.min(textTop, b.y - py);
     const bottom = Math.max(textTop + lines * lh, b.y + b.h + py);
     el.style.top = top + 'px';
     el.style.paddingTop = (textTop - top) + 'px';
     el.style.height = (bottom - top) + 'px';
+    if (b.z != null) el.style.zIndex = String(b.z);
   }
 
   function paint(el, b) {
@@ -162,6 +162,7 @@
       if (el) { if (b.k !== hideKey) el.style.visibility = ''; delete el.dataset.gone; }
       if (el && el.dataset.zh === b.zh) {
         if (el.dataset.c !== b.bg + b.fg) { el.dataset.c = b.bg + b.fg; paint(el, b); }
+        if (b.z != null) el.style.zIndex = String(b.z);
         if (b.k === hideKey) el.style.visibility = 'hidden';
         continue;
       }
@@ -198,16 +199,21 @@
     tip.className = 'status-tip on' + (kind ? ' ' + kind : '');
   }
 
+  const popState = FocusPop.createFocusPopState();
+  const allPopEls = () => [...els.values(), sourceEl];
+
   window.st.onFocus(f => {
     if (!f || f.mode === 'none') {
       ring.className = 'focus-ring';
       sourceEl.className = 'focus-source';
       tip.className = 'status-tip';
+      FocusPop.applyFocusPop(popState, { mode: 'none', allEls: allPopEls() });
       setHiddenForFocus(null);
       return;
     }
 
     if (f.mode === 'scanning') {
+      FocusPop.applyFocusPop(popState, { mode: 'scanning', allEls: allPopEls() });
       setHiddenForFocus(null);
       sourceEl.className = 'focus-source';
       ring.className = 'focus-ring';
@@ -221,27 +227,31 @@
     ring.style.top = (f.y - pad) + 'px';
     ring.style.width = (f.w + pad * 2) + 'px';
     ring.style.height = (f.h + pad * 2) + 'px';
-    if (f.highlightToken !== lastHighlightToken) {
-      ring.className = 'focus-ring';
-      void ring.offsetWidth; // 仅对准目标变化时重开旋转
-      lastHighlightToken = f.highlightToken;
-    }
-    ring.className = 'focus-ring on spin';
+    ring.className = 'focus-ring on';
 
     placeTip(f);
 
-    // 已译悬停看原文，或首次翻译成功但仍未移开：都要藏中文译文层
-    if ((f.display === 'source' || f.tip === 'success') && f.text) {
+    let target = null;
+    if (f.display === 'source' && f.text) {
       setHiddenForFocus(f.k || null);
       const b = { x: f.x, y: f.y, w: f.w, h: f.h, lh: f.lh, pitch: f.pitch, mid0: f.mid0, n: f.n, bg: f.bg, fg: f.fg };
       sourceEl.textContent = f.text;
       paint(sourceEl, b);
       layout(sourceEl, b);
-      sourceEl.className = 'focus-source on';
+      // 用 classList，避免 className 赋值把 pop / pop-run 抹掉导致每 tick 重开
+      sourceEl.classList.add('on');
+      target = sourceEl;
     } else {
-      sourceEl.className = 'focus-source';
+      sourceEl.classList.remove('on');
       setHiddenForFocus(null);
+      target = f.k ? els.get(f.k) : null;
     }
+    FocusPop.applyFocusPop(popState, {
+      mode: 'block',
+      token: f.highlightToken,
+      target,
+      allEls: allPopEls(),
+    });
   });
 
   window.st.onHold(h => root.classList.toggle('hold', h));
