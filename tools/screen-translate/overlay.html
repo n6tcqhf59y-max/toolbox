@@ -12,99 +12,101 @@
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
     white-space: normal; word-break: break-word; overflow: hidden;
     border-radius: 2px;
-    /* 新出现的译文淡入，替换时不闪 */
     animation: in .12s ease-out;
   }
   @keyframes in { from { opacity: 0; } to { opacity: 1; } }
 
-  /* —— 鼠标对准反馈（克制：细描边 + 轻脉冲，贴合毛玻璃） —— */
   #focus-layer { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
+
+  /* 静态细描边 + Siri 风格沿边流动的彩色跑马灯（克制） */
   .focus-ring {
     position: absolute; box-sizing: border-box; display: none;
-    border-radius: 6px;
-    border: 1.5px solid rgba(140, 190, 255, 0.5);
-    box-shadow:
-      0 0 0 1px rgba(255, 255, 255, 0.1),
-      inset 0 0 10px rgba(120, 170, 255, 0.06);
-    background: rgba(180, 210, 255, 0.04);
+    border-radius: 8px;
+    border: 1px solid rgba(160, 200, 255, 0.35);
   }
   .focus-ring.on { display: block; }
-  .focus-ring.pulse {
-    animation: focusPulse 1.4s ease-in-out infinite;
+  .focus-ring .marquee {
+    position: absolute; inset: -1px; border-radius: 8px; padding: 2px;
+    background: conic-gradient(from var(--a, 0deg),
+      rgba(91, 140, 255, 0.05) 0deg,
+      rgba(91, 140, 255, 0.95) 40deg,
+      rgba(167, 139, 250, 0.95) 90deg,
+      rgba(244, 114, 182, 0.9) 140deg,
+      rgba(34, 211, 238, 0.95) 200deg,
+      rgba(91, 140, 255, 0.05) 260deg,
+      rgba(91, 140, 255, 0.05) 360deg);
+    -webkit-mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    opacity: 0.85;
   }
-  @keyframes focusPulse {
-    0%, 100% { border-color: rgba(140, 190, 255, 0.38); box-shadow: 0 0 0 1px rgba(255,255,255,0.08), inset 0 0 8px rgba(120,170,255,0.04); }
-    50% { border-color: rgba(140, 190, 255, 0.72); box-shadow: 0 0 0 1px rgba(255,255,255,0.14), inset 0 0 14px rgba(120,170,255,0.1); }
+  .focus-ring.spin .marquee { animation: marqueeSpin 1.8s linear infinite; }
+  @property --a {
+    syntax: '<angle>';
+    inherits: false;
+    initial-value: 0deg;
   }
-  .scan-tip {
-    position: absolute; display: none;
-    padding: 3px 8px 3px 22px;
-    font: 12px/1.4 "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
-    color: rgba(235, 242, 255, 0.92);
-    background: rgba(18, 22, 34, 0.42);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 6px;
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    white-space: nowrap;
+  @keyframes marqueeSpin {
+    to { --a: 360deg; }
   }
-  .scan-tip.on { display: block; }
-  .scan-tip.pulse { animation: scanTip 1.1s ease-in-out infinite; }
-  .scan-tip::before {
-    content: ''; position: absolute; left: 8px; top: 50%; width: 8px; height: 8px;
-    margin-top: -4px; border-radius: 50%;
-    background: rgba(140, 190, 255, 0.85);
-    box-shadow: 0 0 6px rgba(140, 190, 255, 0.5);
-  }
-  @keyframes scanTip {
-    0%, 100% { opacity: 0.7; }
-    50% { opacity: 1; }
-  }
-  .focus-card {
+
+  .focus-source {
     position: absolute; box-sizing: border-box; display: none;
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
     white-space: normal; word-break: break-word; overflow: hidden;
     border-radius: 4px;
   }
-  .focus-card.on { display: block; }
-  .focus-card .src, .focus-card .dst {
-    position: absolute; left: 0; right: 0; top: 0;
-    box-sizing: border-box;
-    transition: opacity .28s ease;
+  .focus-source.on { display: block; }
+
+  .status-tip {
+    position: absolute; display: none;
+    padding: 3px 8px 3px 22px;
+    font: 12px/1.4 "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    color: rgba(235, 242, 255, 0.92);
+    background: rgba(18, 22, 34, 0.48);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 6px;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    white-space: nowrap;
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .focus-card.phase-source .src { opacity: 1; }
-  .focus-card.phase-source .dst { opacity: 0; }
-  .focus-card.phase-fading .src { opacity: 0; }
-  .focus-card.phase-fading .dst { opacity: 1; }
-  .focus-card.phase-done { display: none; } /* 揭示结束交给普通译文块 */
+  .status-tip.on { display: block; }
+  .status-tip::before {
+    content: ''; position: absolute; left: 8px; top: 50%; width: 8px; height: 8px;
+    margin-top: -4px; border-radius: 50%;
+    background: rgba(140, 190, 255, 0.85);
+    box-shadow: 0 0 6px rgba(140, 190, 255, 0.45);
+  }
+  .status-tip.tip-success::before { background: rgba(74, 222, 128, 0.9); box-shadow: 0 0 6px rgba(74,222,128,0.45); }
+  .status-tip.tip-failed::before { background: rgba(248, 113, 113, 0.9); box-shadow: 0 0 6px rgba(248,113,113,0.45); }
+  .status-tip.tip-translating::before { background: rgba(250, 204, 21, 0.9); }
 </style>
 </head>
 <body>
 <div id="root">
-<div id="focus-layer">
-  <div class="focus-ring" id="focus-ring"></div>
-  <div class="focus-card" id="focus-card"><div class="src"></div><div class="dst"></div></div>
-  <div class="scan-tip" id="scan-tip">正在识别</div>
-</div>
+  <div id="focus-layer">
+    <div class="focus-ring" id="focus-ring"><div class="marquee"></div></div>
+    <div class="focus-source" id="focus-source"></div>
+    <div class="status-tip" id="status-tip"></div>
+  </div>
 </div>
 <script>
   const root = document.getElementById('root');
-  const els = new Map();   // key -> element，同一段落跨次渲染复用，避免整屏重建闪烁
+  const els = new Map();
   const ring = document.getElementById('focus-ring');
-  const card = document.getElementById('focus-card');
-  const cardSrc = card.querySelector('.src');
-  const cardDst = card.querySelector('.dst');
-  const tip = document.getElementById('scan-tip');
-  let hideKey = null;          // 揭示中暂时藏起的普通译文块
+  const sourceEl = document.getElementById('focus-source');
+  const tip = document.getElementById('status-tip');
+  let hideKey = null;
   let lastHighlightToken = -1;
-  let lastContentToken = -1;
 
   const hex = s => '#' + (s || '000000').padStart(6, '0');
   const lum = s => { const n = parseInt(s || '0', 16); return (0.2126 * (n >> 16 & 255) + 0.7152 * (n >> 8 & 255) + 0.0722 * (n & 255)) / 255; };
 
-  // 译文按原文的行排：每行中线对齐原文对应行的中线（第一行对第一行，行距 = 原文行距），
-  // 字号 = 原文字号 0.95（中文字面比英文饱满）。塞不进原来的行数先缩，最多缩到原字号 0.8，
-  // 再不行就往下多排几行（以前一路缩到 9px，字小得看不清，多行时还全挤在框顶上像是挪了位置）。
   function layout(el, b) {
     const em = b.lh, n = b.n || 1;
     const pitch = n > 1 && b.pitch ? b.pitch : em * 1.3;
@@ -125,7 +127,6 @@
     };
     measure();
     while (lines > n && fs > minFs) { fs = Math.max(minFs, fs - 0.5); measure(); }
-    // 背景要盖住原文整块，也要盖住多出来的译文行
     const textTop = mid0 - lh / 2;
     const top = Math.min(textTop, b.y - py);
     const bottom = Math.max(textTop + lines * lh, b.y + b.h + py);
@@ -136,7 +137,6 @@
 
   function paint(el, b) {
     el.style.background = hex(b.bg);
-    // 取样出的字色和底色太接近（取样落在空白处）就按底色亮度选黑/白
     const fg = Math.abs(lum(b.fg) - lum(b.bg)) < 0.25 ? (lum(b.bg) > 0.5 ? '111111' : 'f5f5f5') : b.fg;
     el.style.color = hex(fg);
   }
@@ -161,7 +161,6 @@
       let el = els.get(b.k);
       if (el) { if (b.k !== hideKey) el.style.visibility = ''; delete el.dataset.gone; }
       if (el && el.dataset.zh === b.zh) {
-        // 同一段同一译文：位置不动，只有底色/字色变了才重涂（悬停高亮）
         if (el.dataset.c !== b.bg + b.fg) { el.dataset.c = b.bg + b.fg; paint(el, b); }
         if (b.k === hideKey) el.style.visibility = 'hidden';
         continue;
@@ -174,8 +173,6 @@
       layout(el, b);
       if (b.k === hideKey) el.style.visibility = 'hidden';
     }
-    // 暂时不在列表里的（所在区域刚变过、等重新识别）先藏起来留 5 秒：识别完原样回来时直接显示，
-    // 不重建、不重新淡入（visibility 切换不会重放 animation，display:none 会）
     for (const [k, el] of els) {
       if (seen.has(k)) continue;
       if (!el.dataset.gone) { el.dataset.gone = now; el.style.visibility = 'hidden'; }
@@ -183,35 +180,42 @@
     }
   });
 
+  function placeTip(f) {
+    const text = f.tipText || '';
+    if (!text) { tip.className = 'status-tip'; return; }
+    tip.textContent = text;
+    let x, y;
+    if (f.mode === 'scanning') {
+      x = Math.max(8, (f.tipX || 0) + 14);
+      y = Math.max(8, (f.tipY || 0) + 14);
+    } else {
+      x = (f.x || 0);
+      y = Math.max(8, (f.y || 0) - 26);
+    }
+    tip.style.left = x + 'px';
+    tip.style.top = y + 'px';
+    const kind = f.tip === 'success' ? 'tip-success' : f.tip === 'failed' ? 'tip-failed' : f.tip === 'translating' ? 'tip-translating' : '';
+    tip.className = 'status-tip on' + (kind ? ' ' + kind : '');
+  }
+
   window.st.onFocus(f => {
     if (!f || f.mode === 'none') {
       ring.className = 'focus-ring';
-      tip.className = 'scan-tip';
-      card.className = 'focus-card';
+      sourceEl.className = 'focus-source';
+      tip.className = 'status-tip';
       setHiddenForFocus(null);
       return;
     }
 
     if (f.mode === 'scanning') {
       setHiddenForFocus(null);
-      card.className = 'focus-card';
+      sourceEl.className = 'focus-source';
       ring.className = 'focus-ring';
-      tip.textContent = '正在识别';
-      tip.style.left = Math.max(8, (f.tipX || 0) + 14) + 'px';
-      tip.style.top = Math.max(8, (f.tipY || 0) + 14) + 'px';
-      const tipOn = 'scan-tip on' + (f.highlightToken !== lastHighlightToken ? ' pulse' : ' pulse');
-      // 始终轻脉冲；token 变化时强制重开动效
-      if (f.highlightToken !== lastHighlightToken) {
-        tip.className = 'scan-tip';
-        void tip.offsetWidth;
-        lastHighlightToken = f.highlightToken;
-      }
-      tip.className = 'scan-tip on pulse';
+      placeTip(f);
       return;
     }
 
-    // mode === 'block'
-    tip.className = 'scan-tip';
+    // block
     const pad = 3;
     ring.style.left = (f.x - pad) + 'px';
     ring.style.top = (f.y - pad) + 'px';
@@ -219,69 +223,24 @@
     ring.style.height = (f.h + pad * 2) + 'px';
     if (f.highlightToken !== lastHighlightToken) {
       ring.className = 'focus-ring';
-      void ring.offsetWidth;
+      void ring.offsetWidth; // 仅对准目标变化时重开旋转
       lastHighlightToken = f.highlightToken;
     }
-    ring.className = 'focus-ring on pulse';
+    ring.className = 'focus-ring on spin';
 
-    const revealing = f.reveal === 'source' || f.reveal === 'fading';
-    if (!revealing) {
-      card.className = 'focus-card';
-      setHiddenForFocus(null);
-      return;
-    }
+    placeTip(f);
 
-    setHiddenForFocus(f.k || null);
-    const b = { x: f.x, y: f.y, w: f.w, h: f.h, lh: f.lh, pitch: f.pitch, mid0: f.mid0, n: f.n, bg: f.bg, fg: f.fg };
-    // 内容层：原文 / 译文叠放，用 contentToken 决定是否重开过渡
-    if (f.contentToken !== lastContentToken) {
-      cardSrc.textContent = f.text || '';
-      cardDst.textContent = f.zh || '';
-      paint(cardSrc, b);
-      paint(cardDst, b);
-      layout(cardSrc, b);
-      // dst 跟 src 同几何
-      cardDst.style.left = cardSrc.style.left;
-      cardDst.style.top = cardSrc.style.top;
-      cardDst.style.width = cardSrc.style.width;
-      cardDst.style.height = cardSrc.style.height;
-      cardDst.style.padding = cardSrc.style.padding;
-      cardDst.style.paddingTop = cardSrc.style.paddingTop;
-      cardDst.style.fontSize = cardSrc.style.fontSize;
-      cardDst.style.lineHeight = cardSrc.style.lineHeight;
-      card.style.left = cardSrc.style.left;
-      card.style.top = cardSrc.style.top;
-      card.style.width = cardSrc.style.width;
-      card.style.height = cardSrc.style.height;
-      cardSrc.style.left = '0px';
-      cardSrc.style.top = '0px';
-      cardDst.style.left = '0px';
-      cardDst.style.top = '0px';
-      card.className = 'focus-card';
-      void card.offsetWidth;
-      lastContentToken = f.contentToken;
+    if (f.display === 'source' && f.text) {
+      setHiddenForFocus(f.k || null);
+      const b = { x: f.x, y: f.y, w: f.w, h: f.h, lh: f.lh, pitch: f.pitch, mid0: f.mid0, n: f.n, bg: f.bg, fg: f.fg };
+      sourceEl.textContent = f.text;
+      paint(sourceEl, b);
+      layout(sourceEl, b);
+      sourceEl.className = 'focus-source on';
     } else {
-      // 同一次揭示：只更新译文文字（异步到达）与几何微调，不重开动效
-      if (f.zh && cardDst.textContent !== f.zh) cardDst.textContent = f.zh;
-      paint(cardSrc, b);
-      paint(cardDst, b);
-      layout(cardSrc, b);
-      cardDst.style.width = cardSrc.style.width;
-      cardDst.style.height = cardSrc.style.height;
-      cardDst.style.padding = cardSrc.style.padding;
-      cardDst.style.paddingTop = cardSrc.style.paddingTop;
-      cardDst.style.fontSize = cardSrc.style.fontSize;
-      cardDst.style.lineHeight = cardSrc.style.lineHeight;
-      card.style.left = cardSrc.style.left;
-      card.style.top = cardSrc.style.top;
-      card.style.width = cardSrc.style.width;
-      card.style.height = cardSrc.style.height;
-      cardSrc.style.left = '0px';
-      cardSrc.style.top = '0px';
-      cardDst.style.left = '0px';
-      cardDst.style.top = '0px';
+      sourceEl.className = 'focus-source';
+      setHiddenForFocus(null);
     }
-    card.className = 'focus-card on phase-' + f.reveal;
   });
 
   window.st.onHold(h => root.classList.toggle('hold', h));

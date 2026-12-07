@@ -1,7 +1,7 @@
 // 对准反馈状态机：node tools/screen-translate/focus.test.js
 const assert = require('assert');
 const {
-  MODE, REVEAL, createFocusTracker, resetFocusTracker, stepFocus,
+  MODE, TIP, DISPLAY, createFocusTracker, resetFocusTracker, stepFocus, tipLabel,
 } = require('./focus');
 
 let passed = 0;
@@ -24,113 +24,137 @@ function block(over = {}) {
   };
 }
 
+function snap(over = {}) {
+  return {
+    now: 1000, px: 150, py: 210,
+    hit: null, blockKey: null,
+    hasZh: false, zh: null,
+    needsOcr: false, translateError: null,
+    ...over,
+  };
+}
+
 async function run() {
-  await test('无命中且 needsOcr → scanning，highlightToken +1；重复 tick 不再 +1', () => {
+  await test('无命中 + needsOcr → scanning / 正在识别；重复 tick 不重开跑马灯', () => {
     const t = createFocusTracker();
-    const a = stepFocus(t, { now: 1000, px: 10, py: 20, hit: null, blockKey: null, hasZh: false, zh: null, needsOcr: true });
+    const a = stepFocus(t, snap({ needsOcr: true, px: 10, py: 20 }));
     assert.strictEqual(a.view.mode, MODE.SCANNING);
+    assert.strictEqual(a.view.tip, TIP.OCR);
+    assert.strictEqual(a.view.tipText, '正在识别');
     assert.strictEqual(a.restartHighlight, true);
     const tok = t.highlightToken;
-    const b = stepFocus(t, { now: 1080, px: 12, py: 22, hit: null, blockKey: null, hasZh: false, zh: null, needsOcr: true });
+    const b = stepFocus(t, snap({ needsOcr: true, px: 12, py: 22, now: 1080 }));
     assert.strictEqual(b.restartHighlight, false);
     assert.strictEqual(t.highlightToken, tok);
-    assert.strictEqual(b.view.mode, MODE.SCANNING);
   });
 
-  await test('无命中且不需要 OCR → none', () => {
+  await test('已译（有缓存）悬停：立刻 SOURCE、无提示、不 enqueue', () => {
     const t = createFocusTracker();
-    stepFocus(t, { now: 1, px: 0, py: 0, hit: null, blockKey: null, hasZh: false, zh: null, needsOcr: true });
-    const r = stepFocus(t, { now: 2, px: 0, py: 0, hit: null, blockKey: null, hasZh: false, zh: null, needsOcr: false });
-    assert.strictEqual(r.view.mode, MODE.NONE);
-  });
-
-  await test('命中未译块 → source + enqueueTranslate；同一块重复 tick 不重开动画', () => {
-    const t = createFocusTracker({ sourceHoldMs: 280, fadeMs: 280 });
     const hit = block();
-    const a = stepFocus(t, { now: 1000, px: 150, py: 210, hit, blockKey: 'k1', hasZh: false, zh: null, needsOcr: false });
+    const a = stepFocus(t, snap({ hit, blockKey: 'k1', hasZh: true, zh: '你好世界' }));
     assert.strictEqual(a.view.mode, MODE.BLOCK);
-    assert.strictEqual(a.view.reveal, REVEAL.SOURCE);
-    assert.strictEqual(a.restartHighlight, true);
-    assert.strictEqual(a.restartContent, true);
-    assert.strictEqual(a.enqueueTranslate, true);
-    const ht = t.highlightToken, ct = t.contentToken;
-    const b = stepFocus(t, { now: 1080, px: 151, py: 211, hit, blockKey: 'k1', hasZh: false, zh: null, needsOcr: false });
-    assert.strictEqual(b.restartHighlight, false);
-    assert.strictEqual(b.restartContent, false);
-    assert.strictEqual(t.highlightToken, ht);
-    assert.strictEqual(t.contentToken, ct);
-    assert.strictEqual(b.enqueueTranslate, true);
-    assert.strictEqual(b.view.reveal, REVEAL.SOURCE);
-  });
-
-  await test('source 未满 hold 即使有译文也不切；满 hold 后 → fading，再满 fade → done 并记入 revealed', () => {
-    const t = createFocusTracker({ sourceHoldMs: 280, fadeMs: 280 });
-    const hit = block();
-    stepFocus(t, { now: 1000, px: 150, py: 210, hit, blockKey: 'k1', hasZh: false, zh: null, needsOcr: false });
-    const early = stepFocus(t, { now: 1100, px: 150, py: 210, hit, blockKey: 'k1', hasZh: true, zh: '你好世界', needsOcr: false });
-    assert.strictEqual(early.view.reveal, REVEAL.SOURCE);
-    assert.strictEqual(early.restartContent, false);
-    const fade = stepFocus(t, { now: 1300, px: 150, py: 210, hit, blockKey: 'k1', hasZh: true, zh: '你好世界', needsOcr: false });
-    assert.strictEqual(fade.view.reveal, REVEAL.FADING);
-    assert.strictEqual(fade.restartContent, true);
-    const ct = t.contentToken;
-    const mid = stepFocus(t, { now: 1400, px: 150, py: 210, hit, blockKey: 'k1', hasZh: true, zh: '你好世界', needsOcr: false });
-    assert.strictEqual(mid.view.reveal, REVEAL.FADING);
-    assert.strictEqual(mid.restartContent, false);
-    assert.strictEqual(t.contentToken, ct);
-    const done = stepFocus(t, { now: 1600, px: 150, py: 210, hit, blockKey: 'k1', hasZh: true, zh: '你好世界', needsOcr: false });
-    assert.strictEqual(done.view.reveal, REVEAL.DONE);
-    assert.ok(t.revealed.has('k1'));
-  });
-
-  await test('已有缓存译文的新块：先 source，不因 hasZh 直接 done；enqueueTranslate 为 false', () => {
-    const t = createFocusTracker({ sourceHoldMs: 200, fadeMs: 200 });
-    const hit = block();
-    const a = stepFocus(t, { now: 1000, px: 150, py: 210, hit, blockKey: 'cached', hasZh: true, zh: '缓存译文', needsOcr: false });
-    assert.strictEqual(a.view.reveal, REVEAL.SOURCE);
+    assert.strictEqual(a.view.display, DISPLAY.SOURCE);
+    assert.strictEqual(a.view.tip, TIP.NONE);
+    assert.strictEqual(a.view.tipText, '');
     assert.strictEqual(a.enqueueTranslate, false);
-    assert.strictEqual(a.view.zh, '缓存译文');
+    assert.ok(t.settled.has('k1'));
+    const tok = t.highlightToken;
+    const b = stepFocus(t, snap({ hit, blockKey: 'k1', hasZh: true, zh: '你好世界', now: 1100 }));
+    assert.strictEqual(b.restartHighlight, false);
+    assert.strictEqual(t.highlightToken, tok);
+    assert.strictEqual(b.view.display, DISPLAY.SOURCE);
+    assert.strictEqual(b.view.tip, TIP.NONE);
   });
 
-  await test('已 revealed 的块再划过：只高亮（DONE），不 enqueue、不重开 content 动画', () => {
-    const t = createFocusTracker({ sourceHoldMs: 50, fadeMs: 50 });
+  await test('未译块：先翻译中并 enqueue；同一块重复 tick 不重开跑马灯', () => {
+    const t = createFocusTracker();
     const hit = block();
-    stepFocus(t, { now: 0, px: 1, py: 1, hit, blockKey: 'k2', hasZh: true, zh: '译', needsOcr: false });
-    stepFocus(t, { now: 60, px: 1, py: 1, hit, blockKey: 'k2', hasZh: true, zh: '译', needsOcr: false }); // fading
-    stepFocus(t, { now: 120, px: 1, py: 1, hit, blockKey: 'k2', hasZh: true, zh: '译', needsOcr: false }); // done
-    assert.ok(t.revealed.has('k2'));
-    // 移开
-    stepFocus(t, { now: 200, px: 0, py: 0, hit: null, blockKey: null, hasZh: false, zh: null, needsOcr: false });
-    const ctBefore = t.contentToken;
-    const back = stepFocus(t, { now: 300, px: 1, py: 1, hit, blockKey: 'k2', hasZh: true, zh: '译', needsOcr: false });
-    assert.strictEqual(back.view.reveal, REVEAL.DONE);
-    assert.strictEqual(back.restartHighlight, true); // 新对准要有描边
-    assert.strictEqual(back.restartContent, false);
-    assert.strictEqual(back.enqueueTranslate, false);
-    assert.strictEqual(t.contentToken, ctBefore);
+    const a = stepFocus(t, snap({ hit, blockKey: 'k2' }));
+    assert.strictEqual(a.view.tip, TIP.TRANSLATING);
+    assert.strictEqual(a.view.tipText, '翻译中');
+    assert.strictEqual(a.enqueueTranslate, true);
+    assert.strictEqual(a.restartHighlight, true);
+    const tok = t.highlightToken;
+    const b = stepFocus(t, snap({ hit, blockKey: 'k2', now: 1080 }));
+    assert.strictEqual(b.restartHighlight, false);
+    assert.strictEqual(t.highlightToken, tok);
+    assert.strictEqual(b.view.tip, TIP.TRANSLATING);
+    assert.strictEqual(b.enqueueTranslate, true);
   });
 
-  await test('换到另一块：highlight/content token 都增加，新块走 source', () => {
+  await test('未译块 OCR 中：提示正在识别，不 enqueue', () => {
+    const t = createFocusTracker();
+    const hit = block();
+    const a = stepFocus(t, snap({ hit, blockKey: 'k3', needsOcr: true }));
+    assert.strictEqual(a.view.tip, TIP.OCR);
+    assert.strictEqual(a.enqueueTranslate, false);
+  });
+
+  await test('翻译成功：悬停显示翻译成功；移开后 settled；再进入只切原文无提示', () => {
+    const t = createFocusTracker();
+    const hit = block();
+    stepFocus(t, snap({ hit, blockKey: 'k4' }));
+    const ok = stepFocus(t, snap({ hit, blockKey: 'k4', hasZh: true, zh: '你好', now: 1200 }));
+    assert.strictEqual(ok.view.tip, TIP.SUCCESS);
+    assert.strictEqual(ok.view.tipText, '翻译成功');
+    assert.ok(!t.settled.has('k4')); // 还没移开
+    // 移开
+    stepFocus(t, snap({ now: 1300, px: 0, py: 0 }));
+    assert.ok(t.settled.has('k4'));
+    // 再进入
+    const back = stepFocus(t, snap({ hit, blockKey: 'k4', hasZh: true, zh: '你好', now: 1400 }));
+    assert.strictEqual(back.view.tip, TIP.NONE);
+    assert.strictEqual(back.view.display, DISPLAY.SOURCE);
+    assert.strictEqual(back.enqueueTranslate, false);
+  });
+
+  await test('翻译失败：提示带真实错误；移开不 settled；再进入仍走未译管线', () => {
+    const t = createFocusTracker();
+    const hit = block();
+    stepFocus(t, snap({ hit, blockKey: 'k5' }));
+    const fail = stepFocus(t, snap({
+      hit, blockKey: 'k5', now: 1100,
+      translateError: '接口返回异常 (429)',
+    }));
+    assert.strictEqual(fail.view.tip, TIP.FAILED);
+    assert.ok(fail.view.tipText.includes('翻译失败'));
+    assert.ok(fail.view.tipText.includes('429'));
+    stepFocus(t, snap({ now: 1200, px: 0, py: 0 }));
+    assert.ok(!t.settled.has('k5'));
+    const back = stepFocus(t, snap({ hit, blockKey: 'k5', now: 1300 }));
+    assert.strictEqual(back.view.tip, TIP.TRANSLATING);
+    assert.strictEqual(back.enqueueTranslate, true);
+  });
+
+  await test('换块：highlightToken 增加；旧块若成功则 settled', () => {
     const t = createFocusTracker();
     const a = block({ text: 'A' });
     const b = block({ text: 'B', y: 400 });
-    stepFocus(t, { now: 0, px: 1, py: 1, hit: a, blockKey: 'A', hasZh: false, zh: null, needsOcr: false });
-    const ht = t.highlightToken, ct = t.contentToken;
-    const r = stepFocus(t, { now: 10, px: 1, py: 410, hit: b, blockKey: 'B', hasZh: false, zh: null, needsOcr: false });
-    assert.ok(t.highlightToken > ht);
-    assert.ok(t.contentToken > ct);
+    stepFocus(t, snap({ hit: a, blockKey: 'A' }));
+    stepFocus(t, snap({ hit: a, blockKey: 'A', hasZh: true, zh: '甲', now: 1100 }));
+    const tok = t.highlightToken;
+    const r = stepFocus(t, snap({ hit: b, blockKey: 'B', px: 150, py: 410, now: 1200 }));
+    assert.ok(t.settled.has('A'));
+    assert.ok(t.highlightToken > tok);
     assert.strictEqual(r.view.blockKey, 'B');
-    assert.strictEqual(r.view.reveal, REVEAL.SOURCE);
-    assert.strictEqual(r.enqueueTranslate, true);
+    assert.strictEqual(r.view.tip, TIP.TRANSLATING);
   });
 
-  await test('resetFocusTracker 清掉 revealed 与模式', () => {
+  await test('tipLabel 覆盖四种文案', () => {
+    assert.strictEqual(tipLabel(TIP.OCR), '正在识别');
+    assert.strictEqual(tipLabel(TIP.TRANSLATING), '翻译中');
+    assert.strictEqual(tipLabel(TIP.SUCCESS), '翻译成功');
+    assert.strictEqual(tipLabel(TIP.FAILED, '网络错误'), '翻译失败：网络错误');
+    assert.strictEqual(tipLabel(TIP.NONE), '');
+  });
+
+  await test('resetFocusTracker 清空 settled', () => {
     const t = createFocusTracker();
-    t.revealed.add('x');
+    t.settled.add('x');
     t.mode = MODE.BLOCK;
     resetFocusTracker(t);
     assert.strictEqual(t.mode, MODE.NONE);
-    assert.strictEqual(t.revealed.size, 0);
+    assert.strictEqual(t.settled.size, 0);
   });
 
   console.log('passed ' + passed);
