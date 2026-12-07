@@ -106,10 +106,22 @@ const ASC = /[A-Zbdfhklt0-9!?()\[\]{}\/|'"#$%&@]/, DESC = /[gjpqy()\[\]{}|]/;
 function lineMetrics(l) {
   const t = l.s.replace(/\s+/g, '');
   const a = ASC.test(t), d = DESC.test(t);
-  const ratio = a && d ? 1.0 : a ? 0.72 : d ? 0.75 : 0.5;
-  const em = l.h / ratio;
+  // 全小写无升/降部时，OCR 框往往已接近整行高（含内边距），再用 0.5 会把 8 号字放大到 ~30。
+  // 无 sure 时限制相对框高的放大倍数。
+  const ratio = a && d ? 1.0 : a ? 0.72 : d ? 0.75 : 1.0;
+  let em = l.h / ratio;
+  if (!(a && d)) {
+    const cap = l.h * 1.35; // 框比墨迹略松最多放大 35%，避免数倍膨胀
+    if (em > cap) em = cap;
+  }
   const base = l.y + l.h - (d ? 0.22 * em : 0);        // 基线
-  return { em, mid: base - 0.35 * em, sure: a && d };  // sure：框从顶到下伸部 ≈ 整个字号，最不受小字框边误差放大               // mid：英文字身中线，译文每行的中线对齐它
+  return { em, mid: base - 0.35 * em, sure: a && d, ratio };  // sure：框从顶到下伸部 ≈ 整个字号
+}
+
+/** overlay 用的最终字号：贴近原文 em，不用 10px 地板 */
+function displayFontSize(em) {
+  if (!(em > 0)) return 1;
+  return Math.min(48, Math.max(1, em * 0.95));
 }
 
 // 同一水平线上的单行块（导航栏、工具栏、按钮一排）基本是同一种字，但小字的 OCR 框差一两像素，
@@ -150,4 +162,4 @@ function makeBlock(grp) {
   return { text, x, y, w: r - x, h: b - y, lh, pitch, mid0: ms[0].mid, n, sure: ms.every(m => m.sure), bg: grp[0].bg, fg: grp[0].fg };
 }
 
-module.exports = { shouldTranslate, groupLines, lineMetrics, splitLine, joinRow };
+module.exports = { shouldTranslate, groupLines, lineMetrics, displayFontSize, splitLine, joinRow };

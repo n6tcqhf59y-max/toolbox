@@ -116,8 +116,9 @@
     el.style.width = (b.w + px * 2) + 'px';
     el.style.padding = '0 ' + px + 'px';
     el.style.height = 'auto';
-    const minFs = Math.max(10, em * 0.8);
-    let fs = Math.max(minFs, Math.min(48, em * 0.95)), lh = 0, lines = 0;
+    // 贴近原文，不用 10px 地板（小字 8 会被抬到 10+）
+    const minFs = Math.max(1, em * 0.75);
+    let fs = Math.min(48, Math.max(minFs, em * 0.95)), lh = 0, lines = 0;
     const measure = () => {
       lh = Math.max(pitch, fs * 1.12);
       el.style.fontSize = fs + 'px';
