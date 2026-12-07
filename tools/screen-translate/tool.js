@@ -32,7 +32,8 @@ let blocks = [];              // 合并后的段落
 let stale = new Set();        // 所在区域刚变过、等重新识别的段落 key
 let dirtyRows = new Set(), lastFrameAt = 0, firstDirtyAt = 0;
 let ocrQueue = [], ocrBusy = false, reqSeq = 1, reqRanges = new Map();
-let focus = createFocusTracker();   // 鼠标对准反馈（高亮 / 识别中 / 原文→译文）
+let focus = createFocusTracker();   // 鼠标对准反馈（跑马灯 / 原文切换 / 状态提示）
+let focusErr = new Map();            // text -> 最近一次真实翻译错误
 let tickTimer = null, holdTimer = null, renderTimer = null;
 let held = false, statusMsg = null, lastStatus = '';
 let paused = false, panel = null;   // paused = 小部件上「对当前屏幕关闭翻译」：识别和浮层都停了，工具还开着
@@ -167,12 +168,13 @@ function onFrame(changed, moved) {
 
 
 
-// 鼠标下那块：OCR/翻译插队 + 浮层对准反馈（高亮 / 正在识别 / 原文再译文）。
+
+// 鼠标下那块：OCR/翻译插队 + 浮层对准反馈（跑马灯 / 悬停看原文 / 状态提示）。
 function cursorNeedsOcr(px, py, hit, hitKey) {
   if (hit && hitKey && stale.has(hitKey)) return true;   // 块在等重认
   if (hit) return false;
   if (!workerInfo) return false;
-  const { tile, cols } = workerInfo;
+  const { tile } = workerInfo;
   if (tile) {
     const row = Math.floor(py / tile);
     if (dirtyRows.has(row)) return true;
@@ -183,7 +185,6 @@ function cursorNeedsOcr(px, py, hit, hitKey) {
       if (rangeCoversY(req, py)) return true;
     }
   }
-  // 刚开启、还没有任何行时，整屏都算待识别
   if (!lines.length) return true;
   return false;
 }
@@ -198,6 +199,8 @@ function sendFocus(view) {
   if (view.mode === 'scanning') {
     overlay.webContents.send('st-focus', {
       mode: 'scanning',
+      tip: view.tip,
+      tipText: view.tipText,
       tipX: view.cursor.x / sf,
       tipY: view.cursor.y / sf,
       highlightToken: view.highlightToken,
@@ -212,9 +215,10 @@ function sendFocus(view) {
   overlay.webContents.send('st-focus', {
     mode: 'block',
     k: view.blockKey,
-    reveal: view.reveal,
+    tip: view.tip,
+    tipText: view.tipText,
+    display: view.display,
     highlightToken: view.highlightToken,
-    contentToken: view.contentToken,
     text: view.text,
     zh: view.zh,
     x: r.x / sf, y: r.y / sf, w: r.w / sf, h: r.h / sf,
@@ -239,9 +243,10 @@ function applyCursorPriority() {
   const hit = blocks.length ? findBlockAt(blocks, px, py, 16) : null;
   const hitKey = hit ? key(hit) : null;
   const zh = hit ? translator.peek(hit.text) : undefined;
-  const needsOcr = cursorNeedsOcr(px, py, hit, hitKey);
-  // stale 中的块当作尚未可用：走「正在识别」，高亮等重认完成后再落到段落框
+  const needsOcr = cursorNeedsOcr(px, py, hit, hitKey) || (!!hit && !!hitKey && stale.has(hitKey));
   const usable = hit && hitKey && !stale.has(hitKey) ? hit : null;
+  if (usable && zh !== undefined) focusErr.delete(usable.text); // 已有译文则清掉旧失败
+  const translateError = (usable && focusErr.has(usable.text)) ? focusErr.get(usable.text) : null;
   const now = Date.now();
   const result = stepFocus(focus, {
     now, px, py,
@@ -249,11 +254,22 @@ function applyCursorPriority() {
     blockKey: usable ? hitKey : null,
     hasZh: zh !== undefined,
     zh: zh === undefined ? null : zh,
-    needsOcr: needsOcr || (!!hit && !!hitKey && stale.has(hitKey)),
+    needsOcr,
+    translateError,
   });
 
   if (result.enqueueTranslate && usable && zh === undefined) {
-    translator.translate(usable.text, { priority: true }).then(() => { applyCursorPriority(); render(); }, () => {});
+    const txt = usable.text;
+    translator.translate(txt, { priority: true }).then(
+      () => { focusErr.delete(txt); applyCursorPriority(); render(); },
+      (err) => {
+        // dropQueued 会 reject('dropped')，不是真实失败
+        if (err && err.message === 'dropped') return;
+        focusErr.set(txt, (err && err.message) ? err.message : '翻译失败');
+        applyCursorPriority();
+        render();
+      },
+    );
   }
 
   sendFocus(result.view);
@@ -412,6 +428,7 @@ function resetState() {
   lastFrameAt = 0; firstDirtyAt = 0; ocrQueue = []; ocrBusy = false; reqRanges.clear();
   workerInfo = null;
   resetFocusTracker(focus);
+  focusErr.clear();
 }
 
 function onDisplayChange() {
