@@ -12,17 +12,68 @@
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
     white-space: normal; word-break: break-word; overflow: hidden;
     border-radius: 2px;
-    /* 新出现的译文淡入，替换时不闪 */
+    /* 新出现的译文淡入。悬停不移动、不放大这段字（不要弹出/飞出）。 */
     animation: in .12s ease-out;
   }
   @keyframes in { from { opacity: 0; } to { opacity: 1; } }
+
+  /* 沿文字边走一圈的柔光，类似 Siri 唤醒时那道彩色光。跟译文同一层，不另开窗口。 */
+  #glow {
+    position: absolute; pointer-events: none; z-index: 4;
+    opacity: 0; visibility: hidden;
+  }
+  #glow.on { opacity: 1; visibility: visible; }
+  #glow svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  #glow rect { fill: none; stroke: url(#siriGrad); stroke-linecap: round; }
+  #glow .comet { stroke-width: 2.4; stroke-dasharray: 18 82; animation: siri-run 2.4s linear infinite; }
+  #glow .haze { stroke-width: 8; stroke-dasharray: 28 72; opacity: 0.55; animation: siri-run 2.4s linear infinite; }
+  @keyframes siri-run { to { stroke-dashoffset: -100; } }
+
+  /* 「正在翻译」只挂在命中的文字上，不做位移动画。 */
+  #tip {
+    position: absolute; z-index: 5; display: none; pointer-events: none;
+    padding: 2px 8px; border-radius: 999px;
+    font: 12px/1.45 "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    color: rgba(255,255,255,0.94);
+    background: rgba(18, 22, 32, 0.82);
+    box-shadow: inset 0 0 0 1px rgba(170, 205, 255, 0.38), 0 4px 12px rgba(0,0,0,0.28);
+    white-space: nowrap;
+  }
+  #tip.on { display: block; }
 </style>
 </head>
 <body>
-<div id="root"></div>
+<div id="root">
+  <div id="glow" aria-hidden="true">
+    <svg>
+      <defs>
+        <linearGradient id="siriGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#8ad8ff"/>
+          <stop offset="0.45" stop-color="#d2b0ff"/>
+          <stop offset="0.72" stop-color="#ffb0dc"/>
+          <stop offset="1" stop-color="#9ee7ff"/>
+        </linearGradient>
+        <filter id="siriSoft" x="-50%" y="-50%" width="200%" height="200%">
+          <feGaussianBlur stdDeviation="1.4"/>
+        </filter>
+        <filter id="siriHaze" x="-80%" y="-80%" width="260%" height="260%">
+          <feGaussianBlur stdDeviation="3.6"/>
+        </filter>
+      </defs>
+      <rect class="haze" pathLength="100" filter="url(#siriHaze)"/>
+      <rect class="comet" pathLength="100" filter="url(#siriSoft)"/>
+    </svg>
+  </div>
+  <div id="tip"></div>
+</div>
 <script>
   const root = document.getElementById('root');
+  const glow = document.getElementById('glow');
+  const tip = document.getElementById('tip');
+  const glowRects = glow.querySelectorAll('rect');
   const els = new Map();   // key -> element，同一段落跨次渲染复用，避免整屏重建闪烁
+  let hitList = [];
+  let px = -1, py = -1, pointing = false;
 
   const hex = s => '#' + (s || '000000').padStart(6, '0');
   const lum = s => { const n = parseInt(s || '0', 16); return (0.2126 * (n >> 16 & 255) + 0.7152 * (n >> 8 & 255) + 0.0722 * (n & 255)) / 255; };
@@ -66,7 +117,71 @@
     el.style.color = hex(fg);
   }
 
-  window.st.onBlocks(list => {
+  function placeGlow(g) {
+    const pad = 7;
+    glow.style.left = (g.x - pad) + 'px';
+    glow.style.top = (g.y - pad) + 'px';
+    glow.style.width = (g.w + pad * 2) + 'px';
+    glow.style.height = (g.h + pad * 2) + 'px';
+    const inset = 6;
+    const rw = Math.max(4, g.w + pad * 2 - inset * 2);
+    const rh = Math.max(4, g.h + pad * 2 - inset * 2);
+    const radius = Math.min(8, rw / 2, rh / 2);
+    for (const r of glowRects) {
+      r.setAttribute('x', inset);
+      r.setAttribute('y', inset);
+      r.setAttribute('width', rw);
+      r.setAttribute('height', rh);
+      r.setAttribute('rx', radius);
+      r.setAttribute('ry', radius);
+    }
+  }
+
+  function placeTip(g, text) {
+    tip.textContent = text;
+    tip.classList.add('on');
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let left = g.x;
+    let top = g.y - th - 4;
+    if (top < 2) top = g.y + 2;
+    if (left + tw > window.innerWidth - 4) left = window.innerWidth - tw - 4;
+    if (left < 2) left = 2;
+    tip.style.left = left + 'px';
+    tip.style.top = top + 'px';
+  }
+
+  function hideHover() {
+    glow.classList.remove('on');
+    tip.classList.remove('on');
+    tip.textContent = '';
+  }
+
+  // 已画出的译文用可见框（含内边距）命中，未译完的用识别框。都没有就当空白。
+  function currentHits() {
+    return hitList.map(h => {
+      if (h.pending) return h;
+      const el = els.get(h.k);
+      if (!el || el.style.visibility === 'hidden' || el.dataset.gone) return h;
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0) || !(r.height > 0)) return h;
+      return { k: h.k, x: r.left, y: r.top, w: r.width, h: r.height, pending: false };
+    });
+  }
+
+  function syncHover() {
+    if (!pointing || root.classList.contains('hold') || !window.st.hover) { hideHover(); return; }
+    const fb = window.st.hover(currentHits(), px, py);
+    // 只有纯函数说命中了才画。空白处 fb.hint 是空串，这里不另补「正在翻译」。
+    if (!fb || !fb.glow) { hideHover(); return; }
+    placeGlow(fb.glow);
+    glow.classList.add('on');
+    if (fb.hint) placeTip(fb.glow, fb.hint);
+    else { tip.classList.remove('on'); tip.textContent = ''; }
+  }
+
+  window.st.onBlocks(msg => {
+    const list = Array.isArray(msg) ? msg : ((msg && msg.blocks) || []);
+    hitList = Array.isArray(msg) ? list.map(b => ({ k: b.k, x: b.x, y: b.y, w: b.w, h: b.h, pending: !!b.pending })) : ((msg && msg.hits) || []);
     const seen = new Set();
     const now = Date.now();
     for (const b of list) {
@@ -92,9 +207,16 @@
       if (!el.dataset.gone) { el.dataset.gone = now; el.style.visibility = 'hidden'; }
       else if (now - el.dataset.gone > 5000) { el.remove(); els.delete(k); }
     }
+    syncHover();
   });
 
-  window.st.onHold(h => root.classList.toggle('hold', h));
+  window.st.onHold(h => { root.classList.toggle('hold', h); syncHover(); });
+
+  document.addEventListener('mousemove', e => {
+    px = e.clientX; py = e.clientY; pointing = true;
+    syncHover();
+  });
+  document.addEventListener('mouseleave', () => { pointing = false; syncHover(); });
 </script>
 </body>
 </html>
