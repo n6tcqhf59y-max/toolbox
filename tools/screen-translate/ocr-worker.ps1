@@ -18,7 +18,7 @@
 # 截屏用 GDI CopyFromScreen：设了 WDA_EXCLUDEFROMCAPTURE 的窗口（翻译浮层自己）不会被截进来，
 # 所以 OCR 永远看到的是底下的英文原文，不会自己翻译自己。
 
-param([int]$IntervalMs = 250, [string]$Lang = 'en-US')
+param([int]$IntervalMs = 100, [string]$Lang = 'en-US')
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -112,7 +112,7 @@ public class StCap {
     // 所以每行记一张「离背景多远」的图（亮度差，背景亮度取行框外一圈的中位数，背景变亮变暗会跟着走），
     // 比较时只数明确翻转的像素：原来是笔画（差 > 64）现在成了背景（< 24），或反过来；中间的抗锯齿边缘不算。
     // 按约一个字高的宽度分格，任何一格翻转数过线就算这行变了（改一个数字也抓得到）。
-    class Rec { public int X, Y, W, H; public byte[] D; public bool Moved; public int[] PX, PY; public byte[] PL; public int PN; }
+    class Rec { public int X, Y, W, H; public byte[] D; public bool Moved; public bool Follows; public bool Stale; public int[] PX, PY; public byte[] PL; public int PN; }
     System.Collections.Generic.Dictionary<int, Rec> recs = new System.Collections.Generic.Dictionary<int, Rec>();
     int nextId = 1;
 
@@ -135,6 +135,14 @@ public class StCap {
         return d;
     }
     bool Changed(Rec r) {
+        // 刚跟完滚动时整张差值图还是旧坐标上的，不能拿来比。笔画样本还在：
+        // 对新位置对得上就重采一次当没改字，对不上才是真的换了内容。
+        if (r.Stale) {
+            int sc = ScoreAt(r, r.X, r.Y);
+            r.Stale = false;
+            if (sc >= 680) { Rebuild(r); return false; }
+            return true;
+        }
         var cur = DMap(r.X, r.Y, r.W, r.H);
         int cell = Math.Max(8, r.H);
         int lim = Math.Max(4, cell * r.H * 3 / 100);
@@ -197,57 +205,96 @@ public class StCap {
         return hit * 1000 / tot;
     }
     void BestShift(Rec r, out int dx, out int dy, out int score) {
-        int bx = r.X, by = r.Y, bs = ScoreAt(r, r.X, r.Y);
-        for (int oy = -480; oy <= 480; oy += 8) {
+        // 先在 ±40px 里逐像素找（慢滚、滚轮一格），对不上再放宽。
+        // 快甩一帧能走几百像素，只搜 ±480 会跟丢，译文就钉在原地。
+        int baseS = ScoreAt(r, r.X, r.Y);
+        int bx = r.X, by = r.Y, bs = baseS;
+        for (int oy = -40; oy <= 40; oy++) {
             if (oy == 0) continue;
             int s = ScoreAt(r, r.X, r.Y + oy);
             if (s > bs) { bs = s; by = r.Y + oy; bx = r.X; }
         }
+        // 笔画还在原地、附近也没有更好的位置：这行没滚，别再全屏搜（否则每帧都在扫）。
+        // 笔画已经离开原位，才往更远处找，快甩时一帧能走出几百像素。
+        bool hunt = bs < baseS + 120 && baseS < 780;
+        if (hunt) {
+            for (int oy = -240; oy <= 240; oy += 4) {
+                if (oy >= -40 && oy <= 40) continue;
+                int s = ScoreAt(r, r.X, r.Y + oy);
+                if (s > bs) { bs = s; by = r.Y + oy; bx = r.X; }
+            }
+        }
+        if (hunt && bs < baseS + 120) {
+            for (int oy = -1200; oy <= 1200; oy += 16) {
+                if (oy >= -240 && oy <= 240) continue;
+                int s = ScoreAt(r, r.X, r.Y + oy);
+                if (s > bs) { bs = s; by = r.Y + oy; bx = r.X; }
+            }
+        }
         int cy = by;
-        for (int oy = cy - 8; oy <= cy + 8; oy++) {
+        for (int oy = cy - 4; oy <= cy + 4; oy++) {
             int s = ScoreAt(r, r.X, oy);
             if (s > bs) { bs = s; by = oy; bx = r.X; }
         }
-        for (int ox = -320; ox <= 320; ox += 8) {
+        for (int ox = -40; ox <= 40; ox++) {
             int s = ScoreAt(r, r.X + ox, by);
             if (s > bs) { bs = s; bx = r.X + ox; }
         }
+        // 竖向已经对上时 bs 会很高，横移仍要单独往外找。
+        if (hunt) {
+            for (int ox = -240; ox <= 240; ox += 4) {
+                if (ox >= -40 && ox <= 40) continue;
+                int s = ScoreAt(r, r.X + ox, by);
+                if (s > bs) { bs = s; bx = r.X + ox; }
+            }
+        }
+        if (hunt && bs < baseS + 120) {
+            for (int ox = -640; ox <= 640; ox += 16) {
+                if (ox >= -240 && ox <= 240) continue;
+                int s = ScoreAt(r, r.X + ox, by);
+                if (s > bs) { bs = s; bx = r.X + ox; }
+            }
+        }
         int rx = bx;
-        for (int ox = rx - 8; ox <= rx + 8; ox++) {
+        for (int ox = rx - 4; ox <= rx + 4; ox++) {
             int s = ScoreAt(r, ox, by);
             if (s > bs) { bs = s; bx = ox; }
         }
         dx = bx - r.X; dy = by - r.Y; score = bs;
     }
     // 若干行的笔画挪到了同一个新位置，就是内容在滚动。返回 JSON，没有则 null。
-    // 跟滚的行会改到新坐标并刷新笔画，随后的 Moved 不会再把它们报成「字变了」。
+    // 只在面积最大的几行上搜索，不给每一行重画差值图——行一多，逐行扫像素会把整个软件拖死。
+    // 跟滚的行只改坐标，笔画样本留着；差值图标成过期，停下来再重采。
     public string Follow() {
-        var changed = new System.Collections.Generic.List<int>();
+        int nTop = 0;
+        int[] topId = new int[6];
+        int[] topArea = new int[6];
         foreach (var kv in recs) {
-            if (kv.Value.Moved || kv.Value.PN < 8) continue;
-            if (Changed(kv.Value)) changed.Add(kv.Key);
+            Rec r = kv.Value;
+            if (r.PN < 8) continue;
+            int area = r.W * r.H;
+            if (nTop < 6) { topId[nTop] = kv.Key; topArea[nTop] = area; nTop++; }
+            else {
+                int small = 0;
+                for (int i = 1; i < 6; i++) if (topArea[i] < topArea[small]) small = i;
+                if (area <= topArea[small]) continue;
+                topId[small] = kv.Key; topArea[small] = area;
+            }
         }
-        if (changed.Count == 0) return null;
-        int votes = Math.Min(8, changed.Count);
-        var order = new int[changed.Count];
-        for (int i = 0; i < order.Length; i++) order[i] = i;
-        for (int i = 0; i < order.Length; i++) for (int j = i + 1; j < order.Length; j++) {
-            Rec a = recs[changed[order[i]]], b = recs[changed[order[j]]];
-            if (b.W * b.H > a.W * a.H) { int t = order[i]; order[i] = order[j]; order[j] = t; }
-        }
+        if (nTop == 0) return null;
         int vn = 0;
-        var vdx = new int[votes];
-        var vdy = new int[votes];
-        var vsc = new int[votes];
-        var vid = new int[votes];
-        for (int i = 0; i < votes; i++) {
-            Rec r = recs[changed[order[i]]];
+        int[] vdx = new int[6];
+        int[] vdy = new int[6];
+        int[] vsc = new int[6];
+        int[] vid = new int[6];
+        for (int i = 0; i < nTop; i++) {
+            Rec r = recs[topId[i]];
             int baseScore = ScoreAt(r, r.X, r.Y);
             int dx, dy, sc;
             BestShift(r, out dx, out dy, out sc);
             if (sc < 700 || sc < baseScore + 120) continue;
             if (Math.Abs(dx) < 2 && Math.Abs(dy) < 2) continue;
-            vdx[vn] = dx; vdy[vn] = dy; vsc[vn] = sc; vid[vn] = changed[order[i]]; vn++;
+            vdx[vn] = dx; vdy[vn] = dy; vsc[vn] = sc; vid[vn] = topId[i]; vn++;
         }
         if (vn == 0) return null;
         int best = 0, bestN = 0;
@@ -261,18 +308,25 @@ public class StCap {
         int dx0 = vdx[best], dy0 = vdy[best];
         var shifted = new System.Collections.Generic.List<int>();
         var drop = new System.Collections.Generic.List<int>();
-        for (int i = 0; i < changed.Count; i++) {
-            int id = changed[i];
-            Rec r = recs[id];
+        foreach (var kv in recs) {
+            Rec r = kv.Value;
+            if (r.PN < 8) continue;
             int nx = r.X + dx0, ny = r.Y + dy0;
             int sc = ScoreAt(r, nx, ny);
             int baseScore = ScoreAt(r, r.X, r.Y);
             bool leaving = MostlyOn(r.X, r.Y, r.W, r.H) && !MostlyOn(nx, ny, r.W, r.H);
-            if (!(sc >= 680 && sc >= baseScore + 80) && !(leaving && sc >= 400)) continue;
+            bool match = sc >= 680 && sc >= baseScore + 80;
+            bool keep = r.Follows && sc >= 450 && sc + 100 >= baseScore;
+            if (!match && !keep && !(leaving && sc >= 400)) {
+                if (r.Follows && sc < 400) r.Follows = false;
+                continue;
+            }
             r.X = nx; r.Y = ny;
-            shifted.Add(id);
-            if (!MostlyOn(r.X, r.Y, r.W, r.H)) drop.Add(id);
-            else Rebuild(r);
+            r.Follows = true;
+            r.Stale = true;
+            r.Moved = false;
+            shifted.Add(kv.Key);
+            if (!MostlyOn(r.X, r.Y, r.W, r.H)) drop.Add(kv.Key);
         }
         foreach (var id in drop) recs.Remove(id);
         if (shifted.Count == 0) return null;
@@ -437,6 +491,7 @@ Emit @{ t = 'ready'; W = $cap.W; H = $cap.H; X = $cap.X; Y = $cap.Y; tile = $cap
 $stdin = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), [System.Text.Encoding]::UTF8)
 $pending = $stdin.ReadLineAsync()
 $paused = $false
+$hold = 0
 
 function Do-Ocr([int]$req, [int]$y0, [int]$y1, [string]$boxes) {
     $y0 = [Math]::Max(0, $y0); $y1 = [Math]::Min($cap.H, $y1)
@@ -489,7 +544,10 @@ while ($true) {
             $ch = $cap.Grab()
             if ($null -ne $ch) {
                 $fol = $cap.Follow()
-                $mv = $cap.Moved()
+                # 滚动这几帧不再逐行扫差值图：那是翻多了以后主进程和识别进程一起卡死的原因。
+                # 字真的改了，等滚动停下来的下一帧再报。
+                $mv = $null
+                if (-not $fol) { $mv = $cap.Moved() } else { $hold = 10 }
                 $line = '{"t":"frame","changed":[' + $ch + '],"moved":[' + $mv + ']}'
                 if ($fol) { $line = '{"t":"frame","changed":[' + $ch + '],"moved":[' + $mv + '],"scroll":' + $fol + '}' }
                 [Console]::Out.WriteLine($line); [Console]::Out.Flush()
@@ -498,6 +556,9 @@ while ($true) {
     } catch {
         Emit @{ t = 'err'; msg = "$($_.Exception.Message)" }
     }
-    $left = $IntervalMs - ([Environment]::TickCount - $t0)
+    # 静止大约 100ms 一帧；刚认出滚动就改成约 32ms，译文才贴着页面走。
+    $want = $IntervalMs
+    if ($hold -gt 0) { $want = 32; $hold-- }
+    $left = $want - ([Environment]::TickCount - $t0)
     if ($left -gt 5) { $null = $pending.Wait($left) }
 }

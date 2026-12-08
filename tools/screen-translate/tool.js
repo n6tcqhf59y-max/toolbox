@@ -1,6 +1,6 @@
 // 屏幕翻译：把主屏上的英文盖成中文。
 //
-// 流水线：ocr-worker.ps1 每 250ms 截一帧、按 64px 格子比对哪里变了
+// 流水线：ocr-worker.ps1 静止时每 100ms 截一帧，正在滚动时每 32ms 截一帧，按 64px 格子比对哪里变了
 //   → 变化停下来 300ms（或持续变化满 1.5s）后，只把变了的那几条横条送 OCR
 //   → 行合并成段落（layout.js）→ 必应翻译（translator.js，带落盘缓存）
 //   → 透明、点击穿透、排除出截图的全屏浮层（overlay.html）把译文盖在原文位置。
@@ -9,7 +9,8 @@
 // 指针停在已经译好的一行上时，就地换成原文；移开恢复译文。空白处没有提示。
 // 已经译好的段落（原文、译文、位置、稳定身份）在工具开着时一直留着。
 // 屏幕内容滚动时，译文跟着原文走，不先藏起来等下一次识别。
-// 滚回原处直接贴上缓存，不再翻译。只有用户关掉工具才清空。
+// 滚出屏幕的行不再逐帧盯着，也不再用旧坐标画回去（否则会和当前画面叠成一堆）。
+// 译文留在缓存里。滚回来再次认出同一句原文时直接用，不再翻译。只有用户关掉工具才清空。
 // 分辨率变化和识别进程重启不清这批缓存。
 
 const path = require('path');
@@ -18,7 +19,7 @@ const readline = require('readline');
 const { BrowserWindow, screen } = require('electron');
 const { groupLines, shouldTranslate } = require('./layout');
 const { blocksForOverlay } = require('./hover');
-const { createCache, zhOf, needsTranslate, remember, applyLineScroll, blocksInView, clear: clearPlacement } = require('./placement');
+const { createCache, zhOf, needsTranslate, remember, applyLineScroll, shiftBlocks, blocksInView, pruneTracked, trimCache, coverLines, clear: clearPlacement } = require('./placement');
 const { Translator } = require('./translator');
 const { cursorToPhysical, findBlockAt, rangeCoversY, distToRect } = require('./priority');
 const { createFocusTracker, resetFocusTracker, stepFocus } = require('./focus');
@@ -118,10 +119,6 @@ function viewSize() {
   return { W: Math.round(d.bounds.width * sf), H: Math.round(d.bounds.height * sf) };
 }
 
-function onScreenBlock(b, W, H) {
-  return b && b.w > 0 && b.h > 0 && b.x < W && b.y < H && b.x + b.w > 0 && b.y + b.h > 0;
-}
-
 function absorb(list) {
   if (!translator) return;
   for (const b of list) {
@@ -141,10 +138,27 @@ function stamp(list) {
   }
 }
 
+function onScreen(b, W, H) {
+  return b && b.w > 0 && b.h > 0 && b.x < W && b.y < H && b.x + b.w > 0 && b.y + b.h > 0;
+}
+
 function paintBlocks() {
   const { W, H } = viewSize();
+  // 已经有识别结果时只画这些行。离屏缓存不贴回来，避免滑动后旧译文叠在当前画面上。
   if (!blocks.length) return blocksInView(placement, W, H);
-  return blocks.filter(b => onScreenBlock(b, W, H));
+  return blocks.filter(b => onScreen(b, W, H));
+}
+
+// 滚出屏幕的行从追踪里拿掉，并让识别进程丢掉对应的笔画图。缓存里的译文还在。
+function trackKeep() {
+  const { W, H } = viewSize();
+  const next = pruneTracked(lines, blocks, W, H, 280);
+  lines = next.lines;
+  blocks = next.blocks;
+  trimCache(placement, W, H, 700);
+  if (!next.dropped) return false;
+  send(`keep ${lines.length ? lines.map(l => l.id).join(',') : '-'}`);
+  return true;
 }
 
 function render() {
@@ -224,15 +238,19 @@ function onFrame(changed, moved, scroll) {
   // 内容滚动：worker 找到同一笔画像移了多少，译文跟着走，不藏起来等 OCR。
   const shifted = new Set();
   if (scroll && (scroll.dx || scroll.dy)) {
+    const dx = +scroll.dx || 0, dy = +scroll.dy || 0;
     const sids = asArr(scroll.ids).map(n => +n).filter(n => n);
-    if (applyLineScroll(lines, placement, +scroll.dx || 0, +scroll.dy || 0, sids)) {
+    if (applyLineScroll(lines, placement, dx, dy, sids)) {
+      const idSet = new Set(sids);
       for (const id of sids) shifted.add(id);
-      blocks = groupLines(lines);
+      // 不在滚动途中重排全部行：行一多，重排会堵住主进程，整个软件卡住。
+      shiftBlocks(blocks, dx, dy, idSet);
       absorb(blocks);
       stamp(blocks);
       for (const b of blocks) {
         if ((b.ids || []).some(id => shifted.has(id))) stale.delete(key(b));
       }
+      trackKeep();
       render();
     }
   }
@@ -407,18 +425,8 @@ function tick() {
     if (last && r <= last.r1 + 2) last.r1 = r; else ranges.push({ r0: r, r1: r });
   }
   const px = ranges.map(({ r0, r1 }) => {
-    let y0 = Math.max(0, (r0 - 1) * tile), y1 = Math.min(H, (r1 + 2) * tile);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const l of lines) {
-        if (l.y < y1 && l.y + l.h > y0) {
-          if (l.y - 4 < y0) { y0 = Math.max(0, l.y - 4); grew = true; }
-          if (l.y + l.h + 4 > y1) { y1 = Math.min(H, l.y + l.h + 4); grew = true; }
-        }
-      }
-    }
-    return { y0, y1 };
+    const y0 = Math.max(0, (r0 - 1) * tile), y1 = Math.min(H, (r1 + 2) * tile);
+    return coverLines(y0, y1, lines, H);
   });
   // 扩完后可能互相重叠，再合并一次
   px.sort((a, b) => a.y0 - b.y0);
@@ -484,10 +492,14 @@ function onOcr(m) {
   const merged = mergeLines(olds, asArr(m.olds), fresh);
   const oldSet = new Set(olds);
   lines = lines.filter(l => !oldSet.has(l)).concat(merged);
+  const view = viewSize();
+  const kept = pruneTracked(lines, [], view.W, view.H, 280);
+  lines = kept.lines;
   blocks = groupLines(lines);
   absorb(blocks);
   stamp(blocks);
-  send(`keep ${lines.length ? lines.map(l => l.id).join(',') : '-'}`);   // worker 只盯还在用的行
+  trimCache(placement, view.W, view.H, 700);
+  send(`keep ${lines.length ? lines.map(l => l.id).join(',') : '-'}`);   // worker 只盯还在屏幕上的行
   // 重新识别过的区域，旧的「待确认」标记作废
   const alive = new Set(blocks.map(key));
   for (const k of [...stale]) {

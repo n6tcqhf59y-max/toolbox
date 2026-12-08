@@ -162,6 +162,19 @@
     showFeedback(fb);
   }
 
+  function blockSig(b) {
+    const mid = b.mid0 == null ? b.y + b.h / 2 : b.mid0;
+    return [b.zh, b.w, b.h, b.lh, b.pitch, b.n, b.bg, b.fg, Math.round(mid - b.y)].join('|');
+  }
+  // 滚动时只改位置。重新量 scrollHeight 会让整屏译文每帧强制排版，跟手就卡。
+  function nudge(el, b) {
+    const dx = b.x - +el.dataset.x, dy = b.y - +el.dataset.y;
+    if (dx) el.style.left = (parseFloat(el.style.left) + dx) + 'px';
+    if (dy) el.style.top = (parseFloat(el.style.top) + dy) + 'px';
+    el.dataset.x = b.x;
+    el.dataset.y = b.y;
+  }
+
   window.st.onBlocks(msg => {
     const list = Array.isArray(msg) ? msg : ((msg && msg.blocks) || []);
     hitList = Array.isArray(msg) ? list.map(b => ({ k: b.k, x: b.x, y: b.y, w: b.w, h: b.h, pending: !!b.pending })) : ((msg && msg.hits) || []);
@@ -170,10 +183,11 @@
     for (const b of list) {
       seen.add(b.k);
       let el = els.get(b.k);
+      const sig = blockSig(b);
       if (el) { el.style.visibility = ''; delete el.dataset.gone; el.dataset.src = b.src || ''; }
-      if (el && el.dataset.zh === b.zh) {
+      if (el && el.dataset.sig === sig && el.style.left) {
         if (el.dataset.c !== b.bg + b.fg) { el.dataset.c = b.bg + b.fg; paint(el, b); }
-        layout(el, b);
+        nudge(el, b);
         if (b.z != null) el.style.zIndex = String(b.z);
         continue;
       }
@@ -181,9 +195,12 @@
       el.dataset.zh = b.zh;
       el.dataset.src = b.src || '';
       el.dataset.c = b.bg + b.fg;
+      el.dataset.sig = sig;
       el.textContent = b.zh;
       paint(el, b);
       layout(el, b);
+      el.dataset.x = b.x;
+      el.dataset.y = b.y;
     }
     for (const [k, el] of els) {
       if (seen.has(k)) continue;
