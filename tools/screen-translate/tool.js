@@ -5,7 +5,8 @@
 //   → 行合并成段落（layout.js）→ 必应翻译（translator.js，带落盘缓存）
 //   → 透明、点击穿透、排除出截图的全屏浮层（overlay.html）把译文盖在原文位置。
 // 浮层排除出截图（WDA_EXCLUDEFROMCAPTURE），所以 OCR 永远看到底下的原文，不会翻自己的译文。
-// 悬停不把译文弹出。指针落在已译文字上时，沿文字边走一圈柔光；只有落在还没译完的文字上才显示「正在翻译」。空白处什么都不显示。
+// 悬停不把译文弹出、不提前开译、也不给鼠标下的段落插队。
+// 指针停在已经译好的一行上时，就地换成原文；移开恢复译文。空白处没有提示。
 
 const path = require('path');
 const { spawn } = require('child_process');
@@ -14,7 +15,7 @@ const { BrowserWindow, screen } = require('electron');
 const { groupLines, shouldTranslate } = require('./layout');
 const { blocksForOverlay } = require('./hover');
 const { Translator } = require('./translator');
-const { cursorToPhysical, findBlockAt, prioritizeQueue, rangeCoversY, distToRect } = require('./priority');
+const { cursorToPhysical, findBlockAt, rangeCoversY, distToRect } = require('./priority');
 const { createFocusTracker, resetFocusTracker, stepFocus } = require('./focus');
 const { showNotice } = require('../_lib/notice');
 const { openPanel } = require('./panel');
@@ -190,7 +191,7 @@ function onFrame(changed, moved) {
 
 
 
-// 鼠标下那块：OCR/翻译插队 + 浮层对准反馈（跑马灯 / 悬停看原文 / 状态提示）。
+// 鼠标下那块只用来显示原文或失败提示，不因此提前翻译，也不把 OCR/翻译队列插到队头。
 function cursorNeedsOcr(px, py, hit, hitKey) {
   if (hit && hitKey && stale.has(hitKey)) return true;   // 块在等重认
   if (hit) return false;
@@ -270,10 +271,6 @@ function applyCursorPriority() {
   const cur = screen.getCursorScreenPoint();
   const { x: px, y: py } = cursorToPhysical(cur, d.bounds, workerInfo.sf);
 
-  if (ocrQueue.length > 1) {
-    ocrQueue = prioritizeQueue(ocrQueue, r => rangeCoversY(r, py));
-  }
-
   const hit = blocks.length ? findBlockAt(blocks, px, py, 16) : null;
   const hitKey = hit ? key(hit) : null;
   const needsOcr = cursorNeedsOcr(px, py, hit, hitKey) || (!!hit && !!hitKey && stale.has(hitKey));
@@ -322,24 +319,6 @@ function applyCursorPriority() {
     sameAsSource,
     untranslatable,
   });
-
-  if (result.enqueueTranslate && usable && zh === undefined && !untranslatable) {
-    const txt = usable.text;
-    translator.translate(txt, { priority: true }).then(
-      (out) => {
-        if (out === txt) focusErr.set(txt, '无法翻译该标识符');
-        else focusErr.delete(txt);
-        applyCursorPriority();
-        render();
-      },
-      (err) => {
-        if (err && err.message === 'dropped') return;
-        focusErr.set(txt, (err && err.message) ? err.message : '翻译失败');
-        applyCursorPriority();
-        render();
-      },
-    );
-  }
 
   sendFocus(result.view);
 }
@@ -455,7 +434,7 @@ function onOcr(m) {
   for (const b of blocks) {
     if (translator.peek(b.text) === undefined) translator.translate(b.text).then(render, () => {});
   }
-  applyCursorPriority(); // 鼠标下那块插到翻译队头；OCR 队列也重排
+  applyCursorPriority();
   render();
   pumpOcr();
 }

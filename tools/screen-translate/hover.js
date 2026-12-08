@@ -88,6 +88,7 @@ function blocksForOverlay(blocks, { peek, isStale, keyOf, sf, errorOf } = {}) {
       n: b.n,
       bg: b.bg,
       fg: b.fg,
+      src: b.text,
       pending: false,
     });
   }

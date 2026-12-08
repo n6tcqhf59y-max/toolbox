@@ -21,20 +21,6 @@
   }
   @keyframes in { from { opacity: 0; } to { opacity: 1; } }
 
-  /* 沿文字边走一圈的光。不用 pathLength，也不用只走 100px 的 CSS 动画：
-     那会把 18px 亮段配 82px 空隙，偏移刚好一个周期，亮块停在原地一闪。
-     虚线长度按矩形周长来，由脚本按时间推一整圈。 */
-  #glow {
-    position: absolute; pointer-events: none; z-index: 100000;
-    opacity: 0; visibility: hidden;
-  }
-  #glow.on { opacity: 1; visibility: visible; }
-  #glow svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-  #glow rect { fill: none; stroke-linecap: round; stroke-linejoin: round; }
-  #glow .track { stroke: rgba(186, 228, 255, 0.72); stroke-width: 2; }
-  #glow .haze { stroke: url(#siriGrad); stroke-width: 11; opacity: 0.95; }
-  #glow .comet { stroke: #ffffff; stroke-width: 4.5; }
-
   /* 提示只挂在命中的文字上，不做位移动画，也不把译文弹出。 */
   #tip {
     position: absolute; z-index: 100001; display: none; pointer-events: none;
@@ -52,30 +38,11 @@
 </head>
 <body>
 <div id="root">
-  <div id="glow" aria-hidden="true">
-    <svg>
-      <defs>
-        <linearGradient id="siriGrad" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="#3ec8ff"/>
-          <stop offset="0.5" stop-color="#c9a0ff"/>
-          <stop offset="1" stop-color="#ff62c6"/>
-        </linearGradient>
-        <filter id="siriHaze" x="-30%" y="-30%" width="160%" height="160%">
-          <feGaussianBlur stdDeviation="1.6"/>
-        </filter>
-      </defs>
-      <rect class="track"/>
-      <rect class="haze" filter="url(#siriHaze)"/>
-      <rect class="comet"/>
-    </svg>
-  </div>
   <div id="tip"></div>
 </div>
 <script>
   const root = document.getElementById('root');
-  const glow = document.getElementById('glow');
   const tip = document.getElementById('tip');
-  const glowRects = glow.querySelectorAll('rect');
   const els = new Map();   // key -> element，同一段落跨次渲染复用，避免整屏重建闪烁
   let hitList = [];
   let px = -1, py = -1, pointing = false;
@@ -122,65 +89,16 @@
     el.style.color = hex(fg);
   }
 
-  let glowGeom = '';
-  let glowLen = 0;
-  let glowRaf = 0;
-
-  function placeGlow(g) {
-    const pad = 8;
-    const left = Math.round(g.x - pad);
-    const top = Math.round(g.y - pad);
-    const width = Math.round(g.w + pad * 2);
-    const height = Math.round(g.h + pad * 2);
-    const key = left + ',' + top + ',' + width + ',' + height;
-    if (key === glowGeom && glowLen > 1) return;
-    glowGeom = key;
-    glow.style.left = left + 'px';
-    glow.style.top = top + 'px';
-    glow.style.width = width + 'px';
-    glow.style.height = height + 'px';
-    const inset = 6;
-    const rw = Math.max(12, width - inset * 2);
-    const rh = Math.max(12, height - inset * 2);
-    const radius = Math.min(9, rw / 2, rh / 2);
-    for (const r of glowRects) {
-      r.setAttribute('x', inset);
-      r.setAttribute('y', inset);
-      r.setAttribute('width', rw);
-      r.setAttribute('height', rh);
-      r.setAttribute('rx', radius);
-      r.setAttribute('ry', radius);
-      r.removeAttribute('pathLength');
-    }
-    const comet = glow.querySelector('.comet');
-    const len = comet.getTotalLength();
-    if (!(len > 1)) { glowLen = 0; return; }
-    glowLen = len;
-    // 只留一段亮斑，空隙是剩下的整圈，亮斑才能沿边走，而不是原地重复。
-    const show = Math.max(36, len * 0.34);
-    const hazeShow = Math.min(len * 0.5, show + 42);
-    comet.style.strokeDasharray = show.toFixed(1) + 'px ' + (len - show).toFixed(1) + 'px';
-    glow.querySelector('.haze').style.strokeDasharray = hazeShow.toFixed(1) + 'px ' + (len - hazeShow).toFixed(1) + 'px';
-    glow.dataset.len = String(Math.round(len));
-  }
-
-  function stepGlow(now) {
-    if (!glow.classList.contains('on')) { glowRaf = 0; return; }
-    glowRaf = requestAnimationFrame(stepGlow);
-    if (!(glowLen > 1)) return;
-    const phase = (now % 2400) / 2400;
-    const offset = (-phase * glowLen).toFixed(2) + 'px';
-    glow.querySelector('.comet').style.strokeDashoffset = offset;
-    glow.querySelector('.haze').style.strokeDashoffset = offset;
-    glow.dataset.phase = phase.toFixed(3);
-  }
-
-  function showGlow() {
-    glow.classList.add('on');
-    if (!glowRaf) glowRaf = requestAnimationFrame(stepGlow);
-  }
-
   let latchedKey = null;
+
+  function applySource() {
+    for (const [k, el] of els) {
+      const src = el.dataset.src || '';
+      const zh = el.dataset.zh || '';
+      const next = (k === latchedKey && src) ? src : zh;
+      if (el.textContent !== next) el.textContent = next;
+    }
+  }
 
   function placeTip(g, text) {
     tip.textContent = text;
@@ -197,15 +115,14 @@
   }
 
   function hideHover() {
-    glow.classList.remove('on');
     tip.className = '';
     tip.textContent = '';
     latchedKey = null;
+    applySource();
   }
 
   function showFeedback(fb) {
-    placeGlow(fb.glow);
-    showGlow();
+    applySource();
     if (fb.hint) placeTip(fb.glow, fb.hint);
     else { tip.className = ''; tip.textContent = ''; }
   }
@@ -253,7 +170,7 @@
     for (const b of list) {
       seen.add(b.k);
       let el = els.get(b.k);
-      if (el) { el.style.visibility = ''; delete el.dataset.gone; }
+      if (el) { el.style.visibility = ''; delete el.dataset.gone; el.dataset.src = b.src || ''; }
       if (el && el.dataset.zh === b.zh) {
         if (el.dataset.c !== b.bg + b.fg) { el.dataset.c = b.bg + b.fg; paint(el, b); }
         if (b.z != null) el.style.zIndex = String(b.z);
@@ -261,6 +178,7 @@
       }
       if (!el) { el = document.createElement('div'); el.className = 'b'; root.appendChild(el); els.set(b.k, el); }
       el.dataset.zh = b.zh;
+      el.dataset.src = b.src || '';
       el.dataset.c = b.bg + b.fg;
       el.textContent = b.zh;
       paint(el, b);
