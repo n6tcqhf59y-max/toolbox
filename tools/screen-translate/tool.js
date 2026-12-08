@@ -74,7 +74,17 @@ function createOverlay() {
     frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
     resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
     skipTaskbar: true, focusable: false, alwaysOnTop: true, show: false,
-    webPreferences: { preload: path.join(__dirname, 'overlay-preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+    // sandbox 必须关掉。Electron 20 起渲染进程默认沙箱，preload 的 require 只能加载
+    // electron / events / timers / url，require('./hover') 会直接抛 module not found。
+    // 这一抛发生在 contextBridge 之前，window.st 根本不会出现，浮层脚本在 onBlocks 处中断，
+    // 译文一块都画不出来。页面仍是 contextIsolation，没有 nodeIntegration。
+    webPreferences: {
+      preload: path.join(__dirname, 'overlay-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      backgroundThrottling: false,
+    },
   });
   overlay.setAlwaysOnTop(true, 'screen-saver');
   // 点击一直穿透。forward 只把移动转给页面，用来判断指针在不在某段文字上（走光 / 「正在翻译」）。
@@ -82,6 +92,9 @@ function createOverlay() {
   overlay.setIgnoreMouseEvents(true, { forward: true });
   overlay.setBounds(d.bounds);   // 构造参数在高 DPI 下偶尔差 1px，再设一次
   overlayReady = false;
+  overlay.webContents.on('preload-error', (_e, _preloadPath, error) => {
+    log('overlay preload failed: ' + (error && error.message ? error.message : error));
+  });
   overlay.webContents.once('did-finish-load', () => { overlayReady = true; render(); });
   overlay.loadFile(path.join(__dirname, 'overlay.html'));
   // 隐藏再显示后 Windows 会把显示亲和性重置掉，所以每次 show 都要重设
