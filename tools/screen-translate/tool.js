@@ -7,6 +7,10 @@
 // 浮层排除出截图（WDA_EXCLUDEFROMCAPTURE），所以 OCR 永远看到底下的原文，不会翻自己的译文。
 // 悬停不把译文弹出、不提前开译、也不给鼠标下的段落插队。
 // 指针停在已经译好的一行上时，就地换成原文；移开恢复译文。空白处没有提示。
+// 已经译好的段落（原文、译文、位置、稳定身份）在工具开着时一直留着。
+// 屏幕内容滚动时，译文跟着原文走，不先藏起来等下一次识别。
+// 滚回原处直接贴上缓存，不再翻译。只有用户关掉工具才清空。
+// 分辨率变化和识别进程重启不清这批缓存。
 
 const path = require('path');
 const { spawn } = require('child_process');
@@ -14,6 +18,7 @@ const readline = require('readline');
 const { BrowserWindow, screen } = require('electron');
 const { groupLines, shouldTranslate } = require('./layout');
 const { blocksForOverlay } = require('./hover');
+const { createCache, zhOf, needsTranslate, remember, applyLineScroll, blocksInView, clear: clearPlacement } = require('./placement');
 const { Translator } = require('./translator');
 const { cursorToPhysical, findBlockAt, rangeCoversY, distToRect } = require('./priority');
 const { createFocusTracker, resetFocusTracker, stepFocus } = require('./focus');
@@ -32,6 +37,7 @@ let overlay = null, overlayReady = false;
 let translator = null;
 let lines = [];               // 屏幕上当前所有 OCR 行（物理像素）
 let blocks = [];              // 合并后的段落
+let placement = createCache(); // 已译段落。resetState / 显示器变化 / 进程重启都不清，只有 stop 清
 let stale = new Set();        // 所在区域刚变过、等重新识别的段落 key
 let dirtyRows = new Set(), lastFrameAt = 0, firstDirtyAt = 0;
 let ocrQueue = [], ocrBusy = false, reqSeq = 1, reqRanges = new Map();
@@ -57,7 +63,7 @@ function u32() {
 
 function log(m) { if (ctx) ctx.log('[screen-translate] ' + m); }
 
-const key = b => `${b.text}|${b.x}|${b.y}`;
+const key = b => b.placeId || `${b.text}|${b.x}|${b.y}`;
 
 // ---------- 浮层 ----------
 
@@ -105,22 +111,64 @@ function createOverlay() {
   overlay.on('closed', () => { overlay = null; overlayReady = false; });
 }
 
+function viewSize() {
+  if (workerInfo) return { W: workerInfo.W, H: workerInfo.H };
+  const d = screen.getPrimaryDisplay();
+  const sf = d.scaleFactor || 1;
+  return { W: Math.round(d.bounds.width * sf), H: Math.round(d.bounds.height * sf) };
+}
+
+function onScreenBlock(b, W, H) {
+  return b && b.w > 0 && b.h > 0 && b.x < W && b.y < H && b.x + b.w > 0 && b.y + b.h > 0;
+}
+
+function absorb(list) {
+  if (!translator) return;
+  for (const b of list) {
+    const known = zhOf(placement, b.text);
+    const disk = translator.peek(b.text);
+    const got = known !== undefined ? known : disk;
+    if (got !== undefined && got !== b.text) remember(placement, b, got);
+  }
+}
+
+function stamp(list) {
+  const byId = new Map();
+  for (const b of list) if (b.placeId) for (const id of b.ids || []) byId.set(id, b.placeId);
+  for (const l of lines) {
+    const p = byId.get(l.id);
+    if (p) l.placeId = p;
+  }
+}
+
+function paintBlocks() {
+  const { W, H } = viewSize();
+  if (!blocks.length) return blocksInView(placement, W, H);
+  return blocks.filter(b => onScreenBlock(b, W, H));
+}
+
 function render() {
   if (renderTimer) return;
   renderTimer = setTimeout(() => {
     renderTimer = null;
-    if (!overlay || !overlayReady) return;
-    const sf = workerInfo ? workerInfo.sf : 1;
+    if (!overlay || !overlayReady || !translator) return;
+    absorb(blocks);
+    stamp(blocks);
+    const sf = workerInfo ? workerInfo.sf : (screen.getPrimaryDisplay().scaleFactor || 1);
     // hits 含还没译完和翻译失败的段。提示只在指针落进这些矩形时出现。
     // 失败的不盖字。空白处没有矩形，也就没有提示。
-    const pack = blocksForOverlay(blocks, {
-      peek: t => translator.peek(t),
+    // 已经进缓存的译文优先用缓存，避免再走一次 translate。
+    const pack = blocksForOverlay(paintBlocks(), {
+      peek: t => {
+        const z = zhOf(placement, t);
+        return z !== undefined ? z : translator.peek(t);
+      },
       isStale: b => stale.has(key(b)),
       keyOf: key,
       sf,
       errorOf: b => focusErr.get(b.text) || '',
     });
-    // 更靠后的块盖住前面的（译文超出原框时）。走光层的 z-index 更高，不会被盖住。
+    // 更靠后的块盖住前面的（译文超出原框时）。
     pack.blocks.forEach((b, i) => { b.z = i + 1; });
     overlay.webContents.send('st-blocks', pack);
     updateStatus();
@@ -153,7 +201,7 @@ function onWorkerLine(l) {
   let m;
   if (l.startsWith('{"t":"frame"')) {                  // 高频消息，手写解析省掉 JSON 开销没必要，直接 parse
     try { m = JSON.parse(l); } catch { return; }
-    return onFrame(asArr(m.changed), asArr(m.moved));
+    return onFrame(asArr(m.changed), asArr(m.moved), m.scroll || null);
   }
   try { m = JSON.parse(l); } catch { log('worker junk: ' + l.slice(0, 200)); return; }
   if (m.t === 'ready') {
@@ -161,23 +209,40 @@ function onWorkerLine(l) {
     workerInfo = { ...m, sf: m.W / d.bounds.width };
     log(`worker ready ${m.W}x${m.H} lang=${m.lang} sf=${workerInfo.sf}`);
     if (m.lang !== 'en-US') statusMsg = '未装英文识别包，识别准确率较低';
+    render();
   } else if (m.t === 'ocr') onOcr(m);
   else if (m.t === 'err') log('worker err: ' + m.msg);
 }
 
-function onFrame(changed, moved) {
+function onFrame(changed, moved, scroll) {
   if (!workerInfo) return;
   const { cols } = workerInfo;
   const now = Date.now();
   for (const t of changed) dirtyRows.add(Math.floor(t / cols));
   if (!firstDirtyAt) firstDirtyAt = now;
   lastFrameAt = now;
-  // 段落里有一行的字本身变了（滚动、改字、切窗口；worker 按笔画比，见 ocr-worker.ps1 StCap.Track）→ 先藏起来，
-  // 免得译文错位挂在旧位置。以前按「段落盖住的格子一半以上变了」判：玻璃 / 半透明窗口身后一变，背景重绘、
+  // 内容滚动：worker 找到同一笔画像移了多少，译文跟着走，不藏起来等 OCR。
+  const shifted = new Set();
+  if (scroll && (scroll.dx || scroll.dy)) {
+    const sids = asArr(scroll.ids).map(n => +n).filter(n => n);
+    if (applyLineScroll(lines, placement, +scroll.dx || 0, +scroll.dy || 0, sids)) {
+      for (const id of sids) shifted.add(id);
+      blocks = groupLines(lines);
+      absorb(blocks);
+      stamp(blocks);
+      for (const b of blocks) {
+        if ((b.ids || []).some(id => shifted.has(id))) stale.delete(key(b));
+      }
+      render();
+    }
+  }
+  // 字本身变了（改字、切窗口；worker 按笔画比，见 ocr-worker.ps1 StCap.Track）→ 先藏起来，
+  // 免得译文错位挂在旧位置。滚动已经跟上的行不藏。
+  // 以前按「段落盖住的格子一半以上变了」判：玻璃 / 半透明窗口身后一变，背景重绘、
   // 格子全变，字没动也全藏，再等整屏重认 + 重翻，满屏译文大半时间看不见。
   if (!moved.length) return;
-  const ids = new Set(moved);
-  const mv = lines.filter(l => ids.has(l.id));
+  const ids = new Set(moved.map(n => +n));
+  const mv = lines.filter(l => ids.has(l.id) && !shifted.has(l.id));
   for (const l of mv) l.moved = true;
   let hid = false;
   for (const b of blocks) {
@@ -404,7 +469,7 @@ function mergeLines(olds, same, fresh) {
     }
     // 认出来的字一样、框只差几 px：沿用旧框，译文位置不跳，只更新颜色（id 用新的，worker 按新框盯）
     const sm = gone.find(o => o.s === n.s && near(o, n));
-    out.push(sm ? { ...n, x: sm.x, y: sm.y, w: sm.w, h: sm.h, ws: sm.ws } : n);
+    out.push(sm ? { ...n, x: sm.x, y: sm.y, w: sm.w, h: sm.h, ws: sm.ws, placeId: sm.placeId, follows: sm.follows } : n);
   }
   return out;
 }
@@ -420,6 +485,8 @@ function onOcr(m) {
   const oldSet = new Set(olds);
   lines = lines.filter(l => !oldSet.has(l)).concat(merged);
   blocks = groupLines(lines);
+  absorb(blocks);
+  stamp(blocks);
   send(`keep ${lines.length ? lines.map(l => l.id).join(',') : '-'}`);   // worker 只盯还在用的行
   // 重新识别过的区域，旧的「待确认」标记作废
   const alive = new Set(blocks.map(key));
@@ -432,7 +499,8 @@ function onOcr(m) {
   const texts = new Set(blocks.map(b => b.text));
   translator.dropQueued(texts);
   for (const b of blocks) {
-    if (translator.peek(b.text) === undefined) translator.translate(b.text).then(render, () => {});
+    if (!needsTranslate(placement, b.text, t => translator.peek(t))) continue;
+    translator.translate(b.text).then(render, () => {});
   }
   applyCursorPriority();
   render();
@@ -472,6 +540,7 @@ function fail(msg) {
 }
 
 function resetState() {
+  // 不清 placement。显示器变化和识别进程重启会走到这里，已译缓存要留着。
   lines = []; blocks = []; stale.clear(); dirtyRows.clear();
   lastFrameAt = 0; firstDirtyAt = 0; ocrQueue = []; ocrBusy = false; reqRanges.clear();
   workerInfo = null;
@@ -547,6 +616,7 @@ function stop() {
   if (!on) return;
   on = false;
   paused = false;
+  clearPlacement(placement);
   screen.removeListener('display-metrics-changed', onDisplayChange);
   screen.removeListener('display-added', onDisplayChange);
   screen.removeListener('display-removed', onDisplayChange);

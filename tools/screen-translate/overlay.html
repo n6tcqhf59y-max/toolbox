@@ -173,6 +173,7 @@
       if (el) { el.style.visibility = ''; delete el.dataset.gone; el.dataset.src = b.src || ''; }
       if (el && el.dataset.zh === b.zh) {
         if (el.dataset.c !== b.bg + b.fg) { el.dataset.c = b.bg + b.fg; paint(el, b); }
+        layout(el, b);
         if (b.z != null) el.style.zIndex = String(b.z);
         continue;
       }

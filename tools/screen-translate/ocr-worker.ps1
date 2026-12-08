@@ -5,8 +5,9 @@
 #
 # 协议（每行一条，UTF-8 JSON / 纯文本命令）：
 #   stdout → {"t":"ready", W,H,tile,cols,rows,lang}
-#            {"t":"frame", "changed":[tileIndex,...], "moved":[id,...]}
+#            {"t":"frame", "changed":[tileIndex,...], "moved":[id,...], "scroll":{"dx":..,"dy":..,"ids":[id,...]}}
 #                 changed = 和上一帧不同的 tile（按像素比较）；moved = 字本身变了的行（见 StCap.Track）
+#                 scroll = 同一笔画像整体挪了多少（内容滚动）。没有则省略。跟滚的行不会出现在 moved 里。
 #            {"t":"ocr", "req":k, "y0":..,"y1":.., "lines":[{id,s,x,y,w,h,bg,fg,ws}], "olds":[bool...]}  坐标是屏幕物理像素
 #            {"t":"err", "msg":...}
 #            每行带 id = worker 记下的这行字样（之后每帧盯着它）；olds = 命令里传来的旧行 id 在这一帧字是不是原样（顺序对应）
@@ -111,7 +112,7 @@ public class StCap {
     // 所以每行记一张「离背景多远」的图（亮度差，背景亮度取行框外一圈的中位数，背景变亮变暗会跟着走），
     // 比较时只数明确翻转的像素：原来是笔画（差 > 64）现在成了背景（< 24），或反过来；中间的抗锯齿边缘不算。
     // 按约一个字高的宽度分格，任何一格翻转数过线就算这行变了（改一个数字也抓得到）。
-    class Rec { public int X, Y, W, H; public byte[] D; public bool Moved; }
+    class Rec { public int X, Y, W, H; public byte[] D; public bool Moved; public int[] PX, PY; public byte[] PL; public int PN; }
     System.Collections.Generic.Dictionary<int, Rec> recs = new System.Collections.Generic.Dictionary<int, Rec>();
     int nextId = 1;
 
@@ -147,14 +148,139 @@ public class StCap {
         }
         return false;
     }
+    void Rebuild(Rec r) {
+        r.D = DMap(r.X, r.Y, r.W, r.H);
+        int nInk = 0;
+        for (int i = 0; i < r.D.Length; i++) if (r.D[i] > 64) nInk++;
+        int cap = 72;
+        int step = Math.Max(1, nInk / cap);
+        int room = nInk == 0 ? 1 : Math.Min(cap, nInk);
+        var px = new int[room];
+        var py = new int[room];
+        var pl = new byte[room];
+        int seen = 0, n = 0;
+        for (int yy = 0; yy < r.H && n < room; yy++) for (int xx = 0; xx < r.W && n < room; xx++) {
+            if (r.D[yy * r.W + xx] <= 64) continue;
+            if ((seen++ % step) != 0) continue;
+            px[n] = xx; py[n] = yy; pl[n] = (byte)Lum(r.X + xx, r.Y + yy); n++;
+        }
+        r.PX = px; r.PY = py; r.PL = pl; r.PN = n;
+    }
+    public void UseFrame(byte[] bgra) {
+        if (bgra != null && bgra.Length == Frame.Length) Frame = bgra;
+    }
     public int Track(int x, int y, int w, int h) {
         x = Math.Max(0, Math.Min(W - 1, x)); y = Math.Max(0, Math.Min(H - 1, y));
         w = Math.Max(1, Math.Min(W - x, w)); h = Math.Max(1, Math.Min(H - y, h));
         var r = new Rec { X = x, Y = y, W = w, H = h };
-        r.D = DMap(x, y, w, h);
+        Rebuild(r);
         int id = nextId++;
         recs[id] = r;
         return id;
+    }
+    bool MostlyOn(int x, int y, int w, int h) {
+        int x0 = Math.Max(0, x), y0 = Math.Max(0, y), x1 = Math.Min(W, x + w), y1 = Math.Min(H, y + h);
+        int vis = Math.Max(0, x1 - x0) * Math.Max(0, y1 - y0);
+        return vis * 2 >= w * h;
+    }
+    int ScoreAt(Rec r, int x, int y) {
+        if (r.PN < 8 || r.PL == null) return 0;
+        int hit = 0, tot = 0;
+        for (int i = 0; i < r.PN; i++) {
+            int xx = x + r.PX[i], yy = y + r.PY[i];
+            if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+            tot++;
+            // 对上原来的笔画亮度，而不是「只要和底色不同」。错位时底色一混，后者会把空白也算成笔画。
+            if (Math.Abs(Lum(xx, yy) - r.PL[i]) <= 42) hit++;
+        }
+        if (tot * 2 < r.PN) return 0;
+        return hit * 1000 / tot;
+    }
+    void BestShift(Rec r, out int dx, out int dy, out int score) {
+        int bx = r.X, by = r.Y, bs = ScoreAt(r, r.X, r.Y);
+        for (int oy = -480; oy <= 480; oy += 8) {
+            if (oy == 0) continue;
+            int s = ScoreAt(r, r.X, r.Y + oy);
+            if (s > bs) { bs = s; by = r.Y + oy; bx = r.X; }
+        }
+        int cy = by;
+        for (int oy = cy - 8; oy <= cy + 8; oy++) {
+            int s = ScoreAt(r, r.X, oy);
+            if (s > bs) { bs = s; by = oy; bx = r.X; }
+        }
+        for (int ox = -320; ox <= 320; ox += 8) {
+            int s = ScoreAt(r, r.X + ox, by);
+            if (s > bs) { bs = s; bx = r.X + ox; }
+        }
+        int rx = bx;
+        for (int ox = rx - 8; ox <= rx + 8; ox++) {
+            int s = ScoreAt(r, ox, by);
+            if (s > bs) { bs = s; bx = ox; }
+        }
+        dx = bx - r.X; dy = by - r.Y; score = bs;
+    }
+    // 若干行的笔画挪到了同一个新位置，就是内容在滚动。返回 JSON，没有则 null。
+    // 跟滚的行会改到新坐标并刷新笔画，随后的 Moved 不会再把它们报成「字变了」。
+    public string Follow() {
+        var changed = new System.Collections.Generic.List<int>();
+        foreach (var kv in recs) {
+            if (kv.Value.Moved || kv.Value.PN < 8) continue;
+            if (Changed(kv.Value)) changed.Add(kv.Key);
+        }
+        if (changed.Count == 0) return null;
+        int votes = Math.Min(8, changed.Count);
+        var order = new int[changed.Count];
+        for (int i = 0; i < order.Length; i++) order[i] = i;
+        for (int i = 0; i < order.Length; i++) for (int j = i + 1; j < order.Length; j++) {
+            Rec a = recs[changed[order[i]]], b = recs[changed[order[j]]];
+            if (b.W * b.H > a.W * a.H) { int t = order[i]; order[i] = order[j]; order[j] = t; }
+        }
+        int vn = 0;
+        var vdx = new int[votes];
+        var vdy = new int[votes];
+        var vsc = new int[votes];
+        var vid = new int[votes];
+        for (int i = 0; i < votes; i++) {
+            Rec r = recs[changed[order[i]]];
+            int baseScore = ScoreAt(r, r.X, r.Y);
+            int dx, dy, sc;
+            BestShift(r, out dx, out dy, out sc);
+            if (sc < 700 || sc < baseScore + 120) continue;
+            if (Math.Abs(dx) < 2 && Math.Abs(dy) < 2) continue;
+            vdx[vn] = dx; vdy[vn] = dy; vsc[vn] = sc; vid[vn] = changed[order[i]]; vn++;
+        }
+        if (vn == 0) return null;
+        int best = 0, bestN = 0;
+        for (int i = 0; i < vn; i++) {
+            int n = 0;
+            for (int j = 0; j < vn; j++) if (Math.Abs(vdx[i] - vdx[j]) <= 6 && Math.Abs(vdy[i] - vdy[j]) <= 6) n++;
+            if (n > bestN || (n == bestN && vsc[i] > vsc[best])) { bestN = n; best = i; }
+        }
+        Rec winner = recs[vid[best]];
+        if (bestN < 2 && !(bestN == 1 && vsc[best] >= 860 && winner.W >= 100)) return null;
+        int dx0 = vdx[best], dy0 = vdy[best];
+        var shifted = new System.Collections.Generic.List<int>();
+        var drop = new System.Collections.Generic.List<int>();
+        for (int i = 0; i < changed.Count; i++) {
+            int id = changed[i];
+            Rec r = recs[id];
+            int nx = r.X + dx0, ny = r.Y + dy0;
+            int sc = ScoreAt(r, nx, ny);
+            int baseScore = ScoreAt(r, r.X, r.Y);
+            bool leaving = MostlyOn(r.X, r.Y, r.W, r.H) && !MostlyOn(nx, ny, r.W, r.H);
+            if (!(sc >= 680 && sc >= baseScore + 80) && !(leaving && sc >= 400)) continue;
+            r.X = nx; r.Y = ny;
+            shifted.Add(id);
+            if (!MostlyOn(r.X, r.Y, r.W, r.H)) drop.Add(id);
+            else Rebuild(r);
+        }
+        foreach (var id in drop) recs.Remove(id);
+        if (shifted.Count == 0) return null;
+        var sb = new StringBuilder();
+        sb.Append("{\"dx\":").Append(dx0).Append(",\"dy\":").Append(dy0).Append(",\"ids\":[");
+        for (int i = 0; i < shifted.Count; i++) { if (i > 0) sb.Append(','); sb.Append(shifted[i]); }
+        sb.Append("]}");
+        return sb.ToString();
     }
     public void Keep(string ids) {
         var keep = new System.Collections.Generic.HashSet<int>();
@@ -231,6 +357,52 @@ public class StCap {
 "@
 
 [StDpi]::Init()
+
+# 不截屏、不加载 OCR：画两帧假画面，确认笔画下移会被认成滚动。ST_SELFTEST=1 时跑完就退出。
+if ($env:ST_SELFTEST -eq '1') {
+    $w = 260; $hh = 100
+    $fake = [StCap]::new(0, 0, $w, $hh, 64)
+    function New-GlyphFrame([int]$dx, [int]$dy) {
+        $b = New-Object byte[] ($w * $hh * 4)
+        for ($i = 0; $i -lt $b.Length; $i += 4) { $b[$i] = 230; $b[$i + 1] = 230; $b[$i + 2] = 230; $b[$i + 3] = 255 }
+        for ($yy = 0; $yy -lt 12; $yy++) {
+            for ($xx = 0; $xx -lt 140; $xx++) {
+                if (($xx -band 3) -eq 0) { continue }
+                $x = 30 + $xx; $y = 4 + $yy
+                $i = ($y * $w + $x) * 4
+                $b[$i] = 40; $b[$i + 1] = 40; $b[$i + 2] = 40; $b[$i + 3] = 255
+            }
+        }
+        for ($yy = 0; $yy -lt 18; $yy++) {
+            for ($xx = 0; $xx -lt 140; $xx++) {
+                if (($xx -band 3) -eq 0) { continue }
+                $x = 30 + $dx + $xx; $y = 24 + $dy + $yy
+                if ($x -lt 0 -or $y -lt 0 -or $x -ge $w -or $y -ge $hh) { continue }
+                $i = ($y * $w + $x) * 4
+                $b[$i] = 16; $b[$i + 1] = 16; $b[$i + 2] = 16; $b[$i + 3] = 255
+            }
+        }
+        return ,$b
+    }
+    $fake.UseFrame((New-GlyphFrame 0 0))
+    $gid = $fake.Track(30, 24, 140, 18)
+    $fid = $fake.Track(30, 4, 140, 12)
+    $fake.UseFrame((New-GlyphFrame 0 28))
+    $fol = $fake.Follow()
+    if (-not $fol) { Write-Output 'SELFTEST_NO_SCROLL'; exit 2 }
+    if ($fol -notmatch '"dy":(-?\d+)') { Write-Output "SELFTEST_BAD $fol"; exit 2 }
+    $dy = [int]$Matches[1]
+    if ($dy -lt 26 -or $dy -gt 30) { Write-Output "SELFTEST_DY $dy $fol"; exit 2 }
+    if ($fol -notmatch "\b$gid\b") { Write-Output "SELFTEST_ID $fol"; exit 2 }
+    if ($fol -match "\b$fid\b") { Write-Output "SELFTEST_FIXED $fol"; exit 2 }
+    $fake.UseFrame((New-GlyphFrame 0 0))
+    $back = $fake.Follow()
+    if (-not $back -or $back -notmatch '"dy":(-?\d+)') { Write-Output "SELFTEST_NO_BACK $back"; exit 2 }
+    $bdy = [int]$Matches[1]
+    if ($bdy -lt -30 -or $bdy -gt -26) { Write-Output "SELFTEST_BACK $bdy $back"; exit 2 }
+    Write-Output "SELFTEST_OK $fol back $back"
+    exit 0
+}
 
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
@@ -316,8 +488,11 @@ while ($true) {
         if (-not $paused) {
             $ch = $cap.Grab()
             if ($null -ne $ch) {
+                $fol = $cap.Follow()
                 $mv = $cap.Moved()
-                [Console]::Out.WriteLine('{"t":"frame","changed":[' + $ch + '],"moved":[' + $mv + ']}'); [Console]::Out.Flush()
+                $line = '{"t":"frame","changed":[' + $ch + '],"moved":[' + $mv + ']}'
+                if ($fol) { $line = '{"t":"frame","changed":[' + $ch + '],"moved":[' + $mv + '],"scroll":' + $fol + '}' }
+                [Console]::Out.WriteLine($line); [Console]::Out.Flush()
             }
         }
     } catch {

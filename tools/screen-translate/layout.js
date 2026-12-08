@@ -49,10 +49,12 @@ function joinRow(lines) {
       const gap = l.x - (o.x + o.w);
       return vo >= Math.min(o.h, l.h) * 0.5 && gap >= -2 && gap <= Math.max(em, lineMetrics(o).em) * 0.9;
     });
-    if (!p) { out.push({ ...l }); continue; }
+    if (!p) { out.push({ ...l, ids: lineIds(l) }); continue; }
     const x = p.x, y = Math.min(p.y, l.y), r = l.x + l.w, b = Math.max(p.y + p.h, l.y + l.h);
     const ws = Array.isArray(p.ws) && Array.isArray(l.ws) ? p.ws.concat(l.ws) : undefined;
-    Object.assign(p, { s: p.s.trim() + ' ' + l.s.trim(), x, y, w: r - x, h: b - y, ws });
+    const ids = lineIds(p).concat(lineIds(l)).filter((id, i, a) => a.indexOf(id) === i);
+    if (p.placeId && p.placeId !== l.placeId) delete p.placeId;
+    Object.assign(p, { s: p.s.trim() + ' ' + l.s.trim(), x, y, w: r - x, h: b - y, ws, ids });
   }
   return out;
 }
@@ -142,6 +144,20 @@ function evenRows(blocks) {
   }
 }
 
+function lineIds(l) {
+  const out = [];
+  if (Array.isArray(l.ids)) for (const id of l.ids) if (id != null && !out.includes(id)) out.push(id);
+  if (l.id != null && !out.includes(l.id)) out.push(l.id);
+  return out;
+}
+
+function sharedPlaceId(grp) {
+  const p = grp[0] && grp[0].placeId;
+  if (!p) return undefined;
+  for (const l of grp) if (l.placeId !== p) return undefined;
+  return p;
+}
+
 function makeBlock(grp) {
   let text = '';
   for (const l of grp) {
@@ -159,7 +175,13 @@ function makeBlock(grp) {
   const lh = ems[ems.length >> 1];
   const n = grp.length;
   const pitch = n > 1 ? Math.max(lh * 1.05, (ms[n - 1].mid - ms[0].mid) / (n - 1)) : lh * 1.3;
-  return { text, x, y, w: r - x, h: b - y, lh, pitch, mid0: ms[0].mid, n, sure: ms.every(m => m.sure), bg: grp[0].bg, fg: grp[0].fg };
+  const ids = [];
+  for (const l of grp) for (const id of lineIds(l)) if (!ids.includes(id)) ids.push(id);
+  return {
+    text, x, y, w: r - x, h: b - y, lh, pitch, mid0: ms[0].mid, n,
+    sure: ms.every(m => m.sure), bg: grp[0].bg, fg: grp[0].fg,
+    ids, placeId: sharedPlaceId(grp), follows: grp.some(l => l.follows) || undefined,
+  };
 }
 
 module.exports = { shouldTranslate, groupLines, lineMetrics, displayFontSize, splitLine, joinRow };
