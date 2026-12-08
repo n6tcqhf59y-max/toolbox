@@ -5,12 +5,14 @@
 //   → 行合并成段落（layout.js）→ 必应翻译（translator.js，带落盘缓存）
 //   → 透明、点击穿透、排除出截图的全屏浮层（overlay.html）把译文盖在原文位置。
 // 浮层排除出截图（WDA_EXCLUDEFROMCAPTURE），所以 OCR 永远看到底下的原文，不会翻自己的译文。
+// 悬停不把译文弹出。指针落在已译文字上时，沿文字边走一圈柔光；只有落在还没译完的文字上才显示「正在翻译」。空白处什么都不显示。
 
 const path = require('path');
 const { spawn } = require('child_process');
 const readline = require('readline');
 const { BrowserWindow, screen } = require('electron');
 const { groupLines, shouldTranslate } = require('./layout');
+const { blocksForOverlay } = require('./hover');
 const { Translator } = require('./translator');
 const { cursorToPhysical, findBlockAt, prioritizeQueue, rangeCoversY, distToRect } = require('./priority');
 const { createFocusTracker, resetFocusTracker, stepFocus } = require('./focus');
@@ -75,7 +77,9 @@ function createOverlay() {
     webPreferences: { preload: path.join(__dirname, 'overlay-preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   });
   overlay.setAlwaysOnTop(true, 'screen-saver');
-  overlay.setIgnoreMouseEvents(true);
+  // 点击一直穿透。forward 只把移动转给页面，用来判断指针在不在某段文字上（走光 / 「正在翻译」）。
+  // 不要改成 false：浮层不能抢走底下窗口的点击，走光和提示也都是 pointer-events: none。
+  overlay.setIgnoreMouseEvents(true, { forward: true });
   overlay.setBounds(d.bounds);   // 构造参数在高 DPI 下偶尔差 1px，再设一次
   overlayReady = false;
   overlay.webContents.once('did-finish-load', () => { overlayReady = true; render(); });
@@ -93,16 +97,17 @@ function render() {
     renderTimer = null;
     if (!overlay || !overlayReady) return;
     const sf = workerInfo ? workerInfo.sf : 1;
-    const out = [];
-    for (const b of blocks) {
-      const zh = translator.peek(b.text);
-      if (!zh || stale.has(key(b))) continue;
-      if (zh === b.text) continue;                 // 没翻出东西（专有名词原样返回）就别盖
-      out.push({ k: key(b), zh, x: b.x / sf, y: b.y / sf, w: b.w / sf, h: b.h / sf, lh: b.lh / sf, pitch: b.pitch / sf, mid0: b.mid0 / sf, n: b.n, bg: b.bg, fg: b.fg });
-    }
-    // 更靠后的块盖住前面的（译文超出原框时）
-    out.forEach((b, i) => { b.z = i + 1; });
-    overlay.webContents.send('st-blocks', out);
+    // hits 含还没译完的段，页面只在指针真正落进这些矩形时显示「正在翻译」。
+    // 原文原样返回的不进列表（专有名词不盖，也不当正在翻译）。
+    const pack = blocksForOverlay(blocks, {
+      peek: t => translator.peek(t),
+      isStale: b => stale.has(key(b)),
+      keyOf: key,
+      sf,
+    });
+    // 更靠后的块盖住前面的（译文超出原框时）。走光层的 z-index 更高，不会被盖住。
+    pack.blocks.forEach((b, i) => { b.z = i + 1; });
+    overlay.webContents.send('st-blocks', pack);
     updateStatus();
   }, 30);
 }

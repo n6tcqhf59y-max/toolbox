@@ -12,6 +12,7 @@
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
     white-space: normal; word-break: break-word; overflow: visible;
     border-radius: 2px;
+    /* 新出现的译文淡入。悬停不移动、不放大这段字（不要弹出/飞出）。 */
     animation: in .12s ease-out;
   }
   .b.one-line {
@@ -20,84 +21,64 @@
   }
   @keyframes in { from { opacity: 0; } to { opacity: 1; } }
 
-  #focus-layer { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
+  /* 沿文字边走一圈的柔光，类似 Siri 唤醒时那道彩色光。跟译文同一层，不另开窗口。
+     z-index 高于按绘制顺序叠放的译文块，避免被后块盖住。 */
+  #glow {
+    position: absolute; pointer-events: none; z-index: 100000;
+    opacity: 0; visibility: hidden;
+  }
+  #glow.on { opacity: 1; visibility: visible; }
+  #glow svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  #glow rect { fill: none; stroke: url(#siriGrad); stroke-linecap: round; }
+  #glow .comet { stroke-width: 2.4; stroke-dasharray: 18 82; animation: siri-run 2.4s linear infinite; }
+  #glow .haze { stroke-width: 8; stroke-dasharray: 28 72; opacity: 0.55; animation: siri-run 2.4s linear infinite; }
+  @keyframes siri-run { to { stroke-dashoffset: -100; } }
 
-  /* 很淡的圈选线；主体是文字「长按弹出」 */
-  .focus-ring {
-    position: absolute; box-sizing: border-box; display: none;
-    border-radius: 8px;
-    border: 1px solid rgba(160, 200, 255, 0.22);
-  }
-  .focus-ring.on { display: block; }
-
-  /* iPhone 长按主屏图标：短暂放大、略抬起、带阴影 */
-  .b.pop, .focus-source.pop {
-    transform-origin: center center;
-    will-change: transform;
-    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.20);
-    z-index: 10000;
-  }
-  .b.pop-run, .focus-source.pop-run {
-    animation: iconPop 0.45s cubic-bezier(0.34, 1.45, 0.64, 1) forwards;
-  }
-  @keyframes iconPop {
-    0%   { transform: scale(1) translateY(0); }
-    40%  { transform: scale(1.14) translateY(-4px); }
-    70%  { transform: scale(1.06) translateY(-1px); }
-    100% { transform: scale(1.08) translateY(-2px); }
-  }
-
-  .focus-source {
-    position: absolute; box-sizing: border-box; display: none;
-    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
-    white-space: normal; word-break: break-word; overflow: hidden;
-    border-radius: 4px;
-  }
-  .focus-source.on { display: block; }
-
-  .status-tip {
-    position: absolute; display: none;
-    padding: 3px 8px 3px 22px;
-    font: 12px/1.4 "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
-    color: rgba(235, 242, 255, 0.92);
-    background: rgba(18, 22, 34, 0.48);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 6px;
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+  /* 「正在翻译」只挂在命中的文字上，不做位移动画。 */
+  #tip {
+    position: absolute; z-index: 100001; display: none; pointer-events: none;
+    padding: 2px 8px; border-radius: 999px;
+    font: 12px/1.45 "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    color: rgba(255,255,255,0.94);
+    background: rgba(18, 22, 32, 0.82);
+    box-shadow: inset 0 0 0 1px rgba(170, 205, 255, 0.38), 0 4px 12px rgba(0,0,0,0.28);
     white-space: nowrap;
-    max-width: 280px;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
-  .status-tip.on { display: block; }
-  .status-tip::before {
-    content: ''; position: absolute; left: 8px; top: 50%; width: 8px; height: 8px;
-    margin-top: -4px; border-radius: 50%;
-    background: rgba(140, 190, 255, 0.85);
-    box-shadow: 0 0 6px rgba(140, 190, 255, 0.45);
-  }
-  .status-tip.tip-success::before { background: rgba(74, 222, 128, 0.9); box-shadow: 0 0 6px rgba(74,222,128,0.45); }
-  .status-tip.tip-failed::before { background: rgba(248, 113, 113, 0.9); box-shadow: 0 0 6px rgba(248,113,113,0.45); }
-  .status-tip.tip-translating::before { background: rgba(250, 204, 21, 0.9); }
+  #tip.on { display: block; }
 </style>
 </head>
 <body>
-<script src="focus-pop.js"></script>
 <div id="root">
-  <div id="focus-layer">
-    <div class="focus-ring" id="focus-ring"></div>
-    <div class="focus-source" id="focus-source"></div>
-    <div class="status-tip" id="status-tip"></div>
+  <div id="glow" aria-hidden="true">
+    <svg>
+      <defs>
+        <linearGradient id="siriGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#8ad8ff"/>
+          <stop offset="0.45" stop-color="#d2b0ff"/>
+          <stop offset="0.72" stop-color="#ffb0dc"/>
+          <stop offset="1" stop-color="#9ee7ff"/>
+        </linearGradient>
+        <filter id="siriSoft" x="-50%" y="-50%" width="200%" height="200%">
+          <feGaussianBlur stdDeviation="1.4"/>
+        </filter>
+        <filter id="siriHaze" x="-80%" y="-80%" width="260%" height="260%">
+          <feGaussianBlur stdDeviation="3.6"/>
+        </filter>
+      </defs>
+      <rect class="haze" pathLength="100" filter="url(#siriHaze)"/>
+      <rect class="comet" pathLength="100" filter="url(#siriSoft)"/>
+    </svg>
   </div>
+  <div id="tip"></div>
 </div>
 <script>
   const root = document.getElementById('root');
-  const els = new Map();
-  const ring = document.getElementById('focus-ring');
-  const sourceEl = document.getElementById('focus-source');
-  const tip = document.getElementById('status-tip');
-  let hideKey = null;
+  const glow = document.getElementById('glow');
+  const tip = document.getElementById('tip');
+  const glowRects = glow.querySelectorAll('rect');
+  const els = new Map();   // key -> element，同一段落跨次渲染复用，避免整屏重建闪烁
+  let hitList = [];
+  let px = -1, py = -1, pointing = false;
 
   const hex = s => '#' + (s || '000000').padStart(6, '0');
   const lum = s => { const n = parseInt(s || '0', 16); return (0.2126 * (n >> 16 & 255) + 0.7152 * (n >> 8 & 255) + 0.0722 * (n & 255)) / 255; };
@@ -141,29 +122,80 @@
     el.style.color = hex(fg);
   }
 
-  function setHiddenForFocus(k) {
-    if (hideKey && hideKey !== k) {
-      const prev = els.get(hideKey);
-      if (prev) prev.style.visibility = prev.dataset.gone ? 'hidden' : '';
-    }
-    hideKey = k;
-    if (k) {
-      const el = els.get(k);
-      if (el) el.style.visibility = 'hidden';
+  function placeGlow(g) {
+    const pad = 7;
+    glow.style.left = (g.x - pad) + 'px';
+    glow.style.top = (g.y - pad) + 'px';
+    glow.style.width = (g.w + pad * 2) + 'px';
+    glow.style.height = (g.h + pad * 2) + 'px';
+    const inset = 6;
+    const rw = Math.max(4, g.w + pad * 2 - inset * 2);
+    const rh = Math.max(4, g.h + pad * 2 - inset * 2);
+    const radius = Math.min(8, rw / 2, rh / 2);
+    for (const r of glowRects) {
+      r.setAttribute('x', inset);
+      r.setAttribute('y', inset);
+      r.setAttribute('width', rw);
+      r.setAttribute('height', rh);
+      r.setAttribute('rx', radius);
+      r.setAttribute('ry', radius);
     }
   }
 
-  window.st.onBlocks(list => {
+  function placeTip(g, text) {
+    tip.textContent = text;
+    tip.classList.add('on');
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let left = g.x;
+    let top = g.y - th - 4;
+    if (top < 2) top = g.y + 2;
+    if (left + tw > window.innerWidth - 4) left = window.innerWidth - tw - 4;
+    if (left < 2) left = 2;
+    tip.style.left = left + 'px';
+    tip.style.top = top + 'px';
+  }
+
+  function hideHover() {
+    glow.classList.remove('on');
+    tip.classList.remove('on');
+    tip.textContent = '';
+  }
+
+  // 已画出的译文用可见框（含内边距）命中，未译完的用识别框。都没有就当空白。
+  function currentHits() {
+    return hitList.map(h => {
+      if (h.pending) return h;
+      const el = els.get(h.k);
+      if (!el || el.style.visibility === 'hidden' || el.dataset.gone) return h;
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0) || !(r.height > 0)) return h;
+      return { k: h.k, x: r.left, y: r.top, w: r.width, h: r.height, pending: false };
+    });
+  }
+
+  function syncHover() {
+    if (!pointing || root.classList.contains('hold') || !window.st.hover) { hideHover(); return; }
+    const fb = window.st.hover(currentHits(), px, py);
+    // 只有纯函数说命中了才画。空白处 fb.hint 是空串，这里不另补「正在翻译」。
+    if (!fb || !fb.glow) { hideHover(); return; }
+    placeGlow(fb.glow);
+    glow.classList.add('on');
+    if (fb.hint) placeTip(fb.glow, fb.hint);
+    else { tip.classList.remove('on'); tip.textContent = ''; }
+  }
+
+  window.st.onBlocks(msg => {
+    const list = Array.isArray(msg) ? msg : ((msg && msg.blocks) || []);
+    hitList = Array.isArray(msg) ? list.map(b => ({ k: b.k, x: b.x, y: b.y, w: b.w, h: b.h, pending: !!b.pending })) : ((msg && msg.hits) || []);
     const seen = new Set();
     const now = Date.now();
     for (const b of list) {
       seen.add(b.k);
       let el = els.get(b.k);
-      if (el) { if (b.k !== hideKey) el.style.visibility = ''; delete el.dataset.gone; }
+      if (el) { el.style.visibility = ''; delete el.dataset.gone; }
       if (el && el.dataset.zh === b.zh) {
         if (el.dataset.c !== b.bg + b.fg) { el.dataset.c = b.bg + b.fg; paint(el, b); }
         if (b.z != null) el.style.zIndex = String(b.z);
-        if (b.k === hideKey) el.style.visibility = 'hidden';
         continue;
       }
       if (!el) { el = document.createElement('div'); el.className = 'b'; root.appendChild(el); els.set(b.k, el); }
@@ -172,89 +204,22 @@
       el.textContent = b.zh;
       paint(el, b);
       layout(el, b);
-      if (b.k === hideKey) el.style.visibility = 'hidden';
     }
     for (const [k, el] of els) {
       if (seen.has(k)) continue;
       if (!el.dataset.gone) { el.dataset.gone = now; el.style.visibility = 'hidden'; }
       else if (now - el.dataset.gone > 5000) { el.remove(); els.delete(k); }
     }
+    syncHover();
   });
 
-  function placeTip(f) {
-    const text = f.tipText || '';
-    if (!text) { tip.className = 'status-tip'; return; }
-    tip.textContent = text;
-    let x, y;
-    if (f.mode === 'scanning') {
-      x = Math.max(8, (f.tipX || 0) + 14);
-      y = Math.max(8, (f.tipY || 0) + 14);
-    } else {
-      x = (f.x || 0);
-      y = Math.max(8, (f.y || 0) - 26);
-    }
-    tip.style.left = x + 'px';
-    tip.style.top = y + 'px';
-    const kind = f.tip === 'success' ? 'tip-success' : f.tip === 'failed' ? 'tip-failed' : f.tip === 'translating' ? 'tip-translating' : '';
-    tip.className = 'status-tip on' + (kind ? ' ' + kind : '');
-  }
+  window.st.onHold(h => { root.classList.toggle('hold', h); syncHover(); });
 
-  const popState = FocusPop.createFocusPopState();
-  const allPopEls = () => [...els.values(), sourceEl];
-
-  window.st.onFocus(f => {
-    if (!f || f.mode === 'none') {
-      ring.className = 'focus-ring';
-      sourceEl.className = 'focus-source';
-      tip.className = 'status-tip';
-      FocusPop.applyFocusPop(popState, { mode: 'none', allEls: allPopEls() });
-      setHiddenForFocus(null);
-      return;
-    }
-
-    if (f.mode === 'scanning') {
-      FocusPop.applyFocusPop(popState, { mode: 'scanning', allEls: allPopEls() });
-      setHiddenForFocus(null);
-      sourceEl.className = 'focus-source';
-      ring.className = 'focus-ring';
-      placeTip(f);
-      return;
-    }
-
-    // block
-    const pad = 3;
-    ring.style.left = (f.x - pad) + 'px';
-    ring.style.top = (f.y - pad) + 'px';
-    ring.style.width = (f.w + pad * 2) + 'px';
-    ring.style.height = (f.h + pad * 2) + 'px';
-    ring.className = 'focus-ring on';
-
-    placeTip(f);
-
-    let target = null;
-    if (f.display === 'source' && f.text) {
-      setHiddenForFocus(f.k || null);
-      const b = { x: f.x, y: f.y, w: f.w, h: f.h, lh: f.lh, pitch: f.pitch, mid0: f.mid0, n: f.n, bg: f.bg, fg: f.fg };
-      sourceEl.textContent = f.text;
-      paint(sourceEl, b);
-      layout(sourceEl, b);
-      // 用 classList，避免 className 赋值把 pop / pop-run 抹掉导致每 tick 重开
-      sourceEl.classList.add('on');
-      target = sourceEl;
-    } else {
-      sourceEl.classList.remove('on');
-      setHiddenForFocus(null);
-      target = f.k ? els.get(f.k) : null;
-    }
-    FocusPop.applyFocusPop(popState, {
-      mode: 'block',
-      token: f.highlightToken,
-      target,
-      allEls: allPopEls(),
-    });
+  document.addEventListener('mousemove', e => {
+    px = e.clientX; py = e.clientY; pointing = true;
+    syncHover();
   });
-
-  window.st.onHold(h => root.classList.toggle('hold', h));
+  document.addEventListener('mouseleave', () => { pointing = false; syncHover(); });
 </script>
 </body>
 </html>
