@@ -64,7 +64,7 @@ test('非法坐标和空框不当成命中', () => {
   assert.strictEqual(hoverFeedback([pending], Infinity, 0).hint, '');
 });
 
-test('浮层列表：未译完只进命中，译好的才盖字，原文原样返回的丢掉', () => {
+test('浮层列表：未译完和失败只进命中，译好的才盖字', () => {
   const src = [
     { text: 'Hello world', x: 0, y: 0, w: 100, h: 20, lh: 16, pitch: 18, mid0: 10, n: 1, bg: 'ffffff', fg: '111111' },
     { text: 'Already done', x: 0, y: 40, w: 80, h: 20, lh: 16, pitch: 18, mid0: 50, n: 1, bg: 'ffffff', fg: '111111' },
@@ -84,12 +84,16 @@ test('浮层列表：未译完只进命中，译好的才盖字，原文原样�
     keyOf: b => `${b.text}|${b.x}|${b.y}`,
     sf: 2,
   });
-  assert.deepStrictEqual(pack.hits.map(h => h.k), ['Hello world|0|0', 'Already done|0|40', 'Fresh line|0|120']);
+  assert.deepStrictEqual(pack.hits.map(h => h.k), ['Hello world|0|0', 'Already done|0|40', 'Same text|10|80', 'Fresh line|0|120']);
   assert.strictEqual(pack.hits[0].pending, true);
+  assert.strictEqual(pack.hits[0].hint, '正在翻译');
   assert.strictEqual(pack.hits[0].w, 50);
   assert.strictEqual(pack.hits[0].zh, undefined);
   assert.strictEqual(pack.hits[1].pending, true);
   assert.strictEqual(pack.hits[1].y, 20);
+  assert.strictEqual(pack.hits[2].failed, true);
+  assert.strictEqual(pack.hits[2].hint, '翻译失败：无法翻译该标识符');
+  assert.ok(!pack.blocks.some(b => b.k === 'Same text|10|80'));
   assert.deepStrictEqual(pack.blocks.map(b => b.k), ['Fresh line|0|120']);
   assert.strictEqual(pack.blocks[0].pending, false);
   assert.strictEqual(pack.blocks[0].zh, '新的一行');
@@ -106,6 +110,29 @@ test('浮层列表：未译完只进命中，译好的才盖字，原文原样�
   const onReady = hoverFeedback(pack.hits, 5, 64);
   assert.strictEqual(onReady.hint, '');
   assert.strictEqual(onReady.glow.k, 'Fresh line|0|120');
+  const onFail = hoverFeedback(pack.hits, 10, 44);
+  assert.strictEqual(onFail.hint, '翻译失败：无法翻译该标识符');
+  const besideFail = hoverFeedback(pack.hits, 0, 44);
+  assert.strictEqual(besideFail.hint, '');
+  assert.strictEqual(besideFail.glow, null);
+});
+
+test('接口报错的段显示翻译失败，旁边空白没有提示', () => {
+  const src = [
+    { text: 'Timeout', x: 0, y: 0, w: 80, h: 20, lh: 16, pitch: 18, mid0: 10, n: 1, bg: 'ffffff', fg: '111111' },
+  ];
+  const pack = blocksForOverlay(src, {
+    peek: () => undefined,
+    keyOf: b => b.text,
+    sf: 1,
+    errorOf: () => '接口超时',
+  });
+  assert.strictEqual(pack.blocks.length, 0);
+  assert.strictEqual(pack.hits[0].failed, true);
+  assert.strictEqual(pack.hits[0].pending, false);
+  assert.strictEqual(hoverFeedback(pack.hits, 10, 10).hint, '翻译失败：接口超时');
+  assert.strictEqual(hoverFeedback(pack.hits, 90, 10).hint, '');
+  assert.strictEqual(hoverFeedback(pack.hits, 90, 10).glow, null);
 });
 
 console.log(passed + ' passed');

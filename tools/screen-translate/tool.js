@@ -110,13 +110,14 @@ function render() {
     renderTimer = null;
     if (!overlay || !overlayReady) return;
     const sf = workerInfo ? workerInfo.sf : 1;
-    // hits 含还没译完的段，页面只在指针真正落进这些矩形时显示「正在翻译」。
-    // 原文原样返回的不进列表（专有名词不盖，也不当正在翻译）。
+    // hits 含还没译完和翻译失败的段。提示只在指针落进这些矩形时出现。
+    // 失败的不盖字。空白处没有矩形，也就没有提示。
     const pack = blocksForOverlay(blocks, {
       peek: t => translator.peek(t),
       isStale: b => stale.has(key(b)),
       keyOf: key,
       sf,
+      errorOf: b => focusErr.get(b.text) || '',
     });
     // 更靠后的块盖住前面的（译文超出原框时）。走光层的 z-index 更高，不会被盖住。
     pack.blocks.forEach((b, i) => { b.z = i + 1; });

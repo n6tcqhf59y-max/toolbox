@@ -35,17 +35,19 @@
   #glow .haze { stroke: url(#siriGrad); stroke-width: 11; opacity: 0.95; }
   #glow .comet { stroke: #ffffff; stroke-width: 4.5; }
 
-  /* 「正在翻译」只挂在命中的文字上，不做位移动画。 */
+  /* 提示只挂在命中的文字上，不做位移动画，也不把译文弹出。 */
   #tip {
     position: absolute; z-index: 100001; display: none; pointer-events: none;
-    padding: 2px 8px; border-radius: 999px;
-    font: 12px/1.45 "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
-    color: rgba(255,255,255,0.94);
-    background: rgba(18, 22, 32, 0.82);
-    box-shadow: inset 0 0 0 1px rgba(170, 205, 255, 0.38), 0 4px 12px rgba(0,0,0,0.28);
+    padding: 4px 10px; border-radius: 999px;
+    font: 13px/1.4 "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    color: #fff;
+    background: rgba(16, 20, 32, 0.94);
+    box-shadow: 0 4px 14px rgba(0,0,0,0.45);
     white-space: nowrap;
   }
   #tip.on { display: block; }
+  #tip.busy { box-shadow: inset 0 0 0 1px rgba(250, 204, 21, 0.95), 0 4px 14px rgba(0,0,0,0.45); }
+  #tip.fail { box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.95), 0 4px 14px rgba(0,0,0,0.45); }
 </style>
 </head>
 <body>
@@ -178,12 +180,15 @@
     if (!glowRaf) glowRaf = requestAnimationFrame(stepGlow);
   }
 
+  let latchedKey = null;
+
   function placeTip(g, text) {
     tip.textContent = text;
-    tip.classList.add('on');
+    const fail = text.indexOf('翻译失败') === 0;
+    tip.className = 'on ' + (fail ? 'fail' : 'busy');
     const tw = tip.offsetWidth, th = tip.offsetHeight;
     let left = g.x;
-    let top = g.y - th - 4;
+    let top = g.y - th - 6;
     if (top < 2) top = g.y + 2;
     if (left + tw > window.innerWidth - 4) left = window.innerWidth - tw - 4;
     if (left < 2) left = 2;
@@ -193,31 +198,51 @@
 
   function hideHover() {
     glow.classList.remove('on');
-    tip.classList.remove('on');
+    tip.className = '';
     tip.textContent = '';
+    latchedKey = null;
   }
 
-  // 已画出的译文用可见框（含内边距）命中，未译完的用识别框。都没有就当空白。
+  function showFeedback(fb) {
+    placeGlow(fb.glow);
+    showGlow();
+    if (fb.hint) placeTip(fb.glow, fb.hint);
+    else { tip.className = ''; tip.textContent = ''; }
+  }
+
+  function contains(b, x, y) {
+    return !!b && x >= b.x && y >= b.y && x <= b.x + b.w && y <= b.y + b.h;
+  }
+
+  // 已画出的译文用可见框（含内边距）命中。未译完和失败的用识别框，并带上 hint。
   function currentHits() {
     return hitList.map(h => {
-      if (h.pending) return h;
+      if (h.pending || h.failed) return h;
       const el = els.get(h.k);
       if (!el || el.style.visibility === 'hidden' || el.dataset.gone) return h;
       const r = el.getBoundingClientRect();
       if (!(r.width > 0) || !(r.height > 0)) return h;
-      return { k: h.k, x: r.left, y: r.top, w: r.width, h: r.height, pending: false };
+      return { k: h.k, x: r.left, y: r.top, w: r.width, h: r.height, pending: false, failed: false, hint: '' };
     });
   }
 
-  function syncHover() {
-    if (!pointing || root.classList.contains('hold') || !window.st.hover) { hideHover(); return; }
+  // 只有指针移动才重新判断进/出。停在块内不靠后续 mousemove 续命。
+  function retargetFromPointer() {
+    if (!window.st.hover || root.classList.contains('hold')) { hideHover(); return; }
     const fb = window.st.hover(currentHits(), px, py);
-    // 只有纯函数说命中了才画。空白处 fb.hint 是空串，这里不另补「正在翻译」。
     if (!fb || !fb.glow) { hideHover(); return; }
-    placeGlow(fb.glow);
-    showGlow();
-    if (fb.hint) placeTip(fb.glow, fb.hint);
-    else { tip.classList.remove('on'); tip.textContent = ''; }
+    latchedKey = fb.glow.k;
+    showFeedback(fb);
+  }
+
+  function refreshLatch() {
+    if (!latchedKey || root.classList.contains('hold')) return;
+    const hits = currentHits();
+    const hit = hits.find(h => h.k === latchedKey);
+    if (!hit || !contains(hit, px, py)) { retargetFromPointer(); return; }
+    const fb = window.st.hover([hit], px, py);
+    if (!fb || !fb.glow) { hideHover(); return; }
+    showFeedback(fb);
   }
 
   window.st.onBlocks(msg => {
@@ -246,16 +271,18 @@
       if (!el.dataset.gone) { el.dataset.gone = now; el.style.visibility = 'hidden'; }
       else if (now - el.dataset.gone > 5000) { el.remove(); els.delete(k); }
     }
-    syncHover();
+    refreshLatch();
   });
 
-  window.st.onHold(h => { root.classList.toggle('hold', h); syncHover(); });
+  window.st.onHold(h => {
+    root.classList.toggle('hold', h);
+    if (!h) refreshLatch();
+  });
 
   document.addEventListener('mousemove', e => {
     px = e.clientX; py = e.clientY; pointing = true;
-    syncHover();
+    retargetFromPointer();
   });
-  document.addEventListener('mouseleave', () => { pointing = false; syncHover(); });
 </script>
 </body>
 </html>
